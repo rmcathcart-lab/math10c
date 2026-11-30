@@ -58,6 +58,8 @@ Homework practice for every Math 10C lesson, built from the course booklets. Eve
 
 `backend/Code.gs` runs as an Apps Script web app (Execute as: me · Who has access: Anyone) and writes to the "Math 10C Practice Ledger" spreadsheet: Roster, Attempts, Events, Progress, Days. Run `setup()` once; the teacher key is in Project Settings → Script properties. Put the web-app URL in `js/config.js`. After changing `Code.gs`, deploy a **new version of the same deployment** so the URL stays the same.
 
+**Teacher dashboard: only what's new (2026-11-30).** Every `dash` answer carries a cursor (`cur`: where Attempts, Events and Days ended, and when Progress was read). `teacher/fast.js` keeps the class on the device and sends the cursor back (`&cur=…`); the ledger then reads and sends only the new Attempts and Events rows, the last 4000 Days rows and this class's Progress rows updated in the last read's 10 minutes before, and the page merges them (`F.mergeDash`). No cursor, or one the ledger can't vouch for (another spreadsheet, rows deleted by hand), gets the full answer as before. Attempts and Events must stay add-only (appendRow) and Days/Progress rows must never be deleted, or the cursor checks fall back to a full answer every time. Tests: `node tests/dash_inc_test.js` (the real Code.gs on an in-memory Apps Script, `tests/gas_emu.js`, with a year of made-up work) and `tests/dash_inc_e2e.py` (the real teacher page against `tests/dash_inc_server.js`).
+
 ## Link to the teaching site
 
 The home page shows a small **Lesson** card to the left of each assignment, and the lesson sidebar starts with a

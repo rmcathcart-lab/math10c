@@ -25,7 +25,10 @@
   var FAST = root.HW_FAST || null, SAVE = { classes: 1, dash: 1, cal: 1 };
   function mark(n) { if (FAST) FAST.mark(n); }
   function realApi(action, params) {
-    function ask() { return L.get(action, Object.assign({ key: st.key }, params || {}), 30000); }
+    function ask() {   // a class: FAST continues this device's copy with only what's new (teacher/fast.js)
+      if (action === 'dash' && FAST && FAST.dashCall) { var k0 = st.key; return FAST.dashCall(params, k0, function (more) { return L.get(action, Object.assign({ key: k0 }, params || {}, more), 30000); }); }
+      return L.get(action, Object.assign({ key: st.key }, params || {}), 30000);
+    }
     var early = FAST && FAST.take(action, params, st.key), p = early ? early.then(null, ask) : ask();
     if (FAST && SAVE[action]) { var k0 = st.key; p.then(function (d) { if (d && d.ok) FAST.put(action, params, d, k0); }, function () {}); }
     return p;

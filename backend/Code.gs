@@ -156,7 +156,7 @@ function doGet(e) {
     if (a === 'cal') return json_(cal_(p['class'] || classByBlock_(p.block)), cb);
     if (!teacherKey_() || p.key !== teacherKey_()) return json_({ ok: false, error: 'bad key' }, cb);
     if (a === 'classes') return json_(classList_(), cb);
-    if (a === 'dash') return json_(dash_(p['class']), cb);
+    if (a === 'dash') return json_(dash_(p['class'], p.cur), cb);
     if (a === 'live') return json_({ ok: true, live: live_(p['class']), now: Date.now() }, cb);
     if (a === 'student') return json_(student_(p['class'], p.name), cb);
     if (a === 'setroster') return json_(setRoster_(p['class'], p.label, p.names, p.mode, p.students, p.ps), cb);
@@ -413,17 +413,76 @@ function classList_() {
   var counts = {}; rows_('Roster').forEach(function (r) { var k = norm_(r[0]); counts[k] = (counts[k] || 0) + 1; });
   return { ok: true, classes: classes_().map(function (c) { return { code: c.code, show: showOf_(c), label: c.label || c.code, students: counts[c.code] || 0, block: blockFor_(c.code), ps: c.ps || null }; }), noSchool: noSchool_(), bell: bell_(), bellCustom: !!(cachedProp_('BELL').day1) };
 }
-function dash_(klass) {
-  var k = norm_(klass), c = classOf_(klass); if (!c) return { ok: false, error: 'unknown class' };
+/* Teacher dashboard (dash). Since 2026-11-30 it can send only what's new.
+ * The full answer reads the WHOLE Progress, Days, Attempts and Events sheets (every class, all year) and keeps this
+ * class's rows; those sheets grow all year, so the dashboard got slower every week. Every answer now carries a cursor
+ * (cur): where each sheet ended when it was read. The teacher page keeps the answer on the device and sends the cursor
+ * back next time (?cur=…); then only these are read and sent:
+ *   Attempts, Events  the rows after the cursor (both sheets are only ever added to with appendRow), after checking that
+ *                     the last row the device saw is still there with the same time (rows deleted by hand: full answer)
+ *   Days              the last 4000 rows before the cursor and everything after it (check-ins only ever update a Days row
+ *                     within the last 4000 rows; older rows never change)
+ *   Progress          the rows of this class updated since 10 minutes before the last read (the class and updated
+ *                     columns are read for every row; the large state column only for those rows)
+ *   Roster, live, bell, school days: always in full (small)
+ * The answer says inc: true and echoes the cursor it continued (from); the page adds it to its copy. Anything the cursor
+ * can't vouch for (another spreadsheet, a sheet that got shorter, an unknown cursor) gets the full answer, which is
+ * also what a page that sends no cursor gets, exactly as before. tests/dash_inc_test.js runs this file against a
+ * year of made-up rows and checks that the merged copies always equal a full answer. */
+function dash_(klass, curTxt) {
+  var t0 = Date.now(), k = norm_(klass), c = classOf_(klass); if (!c) return { ok: false, error: 'unknown class' };
+  var cur = null; if (curTxt) { try { cur = JSON.parse(curTxt); } catch (e) { cur = null; } }
   var roster = rosterRows_(klass).map(function (x) { var d = []; try { d = JSON.parse(x.v[6] || '[]'); } catch (e) {} return { name: x.v[1], pin: !!x.v[2], firstSeen: ms_(x.v[4]), lastSeen: ms_(x.v[5]), devices: d.length, num: String(x.v[9] || ''), pronouns: String(x.v[10] || ''), ipp: x.v[11] === 'Y' }; });
-  var prog = rows_('Progress').filter(function (r) { return norm_(r[1]) === k; }).map(function (r) { return { name: r[2], lesson: r[3], reqDone: r[4], req: r[5], reqFirst: r[6], extraDone: r[7], extra: r[8], secs: r[9], updated: ms_(r[10]), items: itemsOf_(r[11]) }; });
-  var days = rows_('Days').filter(function (r) { return norm_(r[2]) === k; }).map(function (r) { return [r[1] instanceof Date ? Utilities.formatDate(r[1], TZ, 'yyyy-MM-dd') : String(r[1]), r[3], r[4], r[5], r[6], r[7], r[8], r[9]]; });
-  var att = rows_('Attempts').filter(function (r) { return norm_(r[1]) === k; }).map(function (r) { return [ms_(r[0]), r[2], r[3], r[4], r[6], r[7], r[8] === 'Y' ? 1 : 0, r[9] === 'Y' ? 1 : 0, r[10], r[11], r[12], r[13], r[14], r[15], r[16] === 'Y' ? 1 : 0]; });
-  var evs = rows_('Events').filter(function (r) { return norm_(r[1]) === k && r[5] !== 'open'; }).map(function (r) { return [ms_(r[0]), r[2], r[3], r[4], r[5], r[6], r[7] === 'Y' ? 1 : 0]; });
-  return { ok: true, 'class': { code: c.code, show: showOf_(c), label: c.label || c.code, block: blockFor_(klass), ps: c.ps || null }, roster: roster, progress: prog, days: days,
-    attempts: att, attemptCols: ['time', 'name', 'lesson', 'item', 'outcome', 'level', 'extra', 'practice', 'ver', 'verdict', 'code', 'tryNo', 'answer', 'prompt', 'inClass'],
-    events: evs, eventCols: ['time', 'name', 'lesson', 'item', 'type', 'secs', 'inClass'], dayCols: ['date', 'name', 'lesson', 'secs', 'secsIn', 'answers', 'right', 'firstTry'],
+  var got = (cur && dashSince_(k, cur, t0)) || null, inc = !!got;
+  if (!got) got = dashAll_(k, t0);
+  var out = { ok: true, inc: inc, cur: got.cur, 'class': { code: c.code, show: showOf_(c), label: c.label || c.code, block: blockFor_(klass), ps: c.ps || null }, roster: roster, progress: got.progress, days: got.days,
+    attempts: got.attempts, attemptCols: ['time', 'name', 'lesson', 'item', 'outcome', 'level', 'extra', 'practice', 'ver', 'verdict', 'code', 'tryNo', 'answer', 'prompt', 'inClass'],
+    events: got.events, eventCols: ['time', 'name', 'lesson', 'item', 'type', 'secs', 'inClass'], dayCols: ['date', 'name', 'lesson', 'secs', 'secsIn', 'answers', 'right', 'firstTry'],
     live: live_(klass, roster.map(function (x) { return String(x.name); })), now: Date.now(), noSchool: noSchool_(), bell: bell_(), bellCustom: !!(cachedProp_('BELL').day1) };
+  if (inc) out.from = cur;
+  out.ms = Date.now() - t0;
+  return out;
+}
+function dashProg_(r) { return { name: r[2], lesson: r[3], reqDone: r[4], req: r[5], reqFirst: r[6], extraDone: r[7], extra: r[8], secs: r[9], updated: ms_(r[10]), items: itemsOf_(r[11]) }; }
+function dashDay_(r) { return [r[1] instanceof Date ? Utilities.formatDate(r[1], TZ, 'yyyy-MM-dd') : String(r[1]), r[3], r[4], r[5], r[6], r[7], r[8], r[9]]; }
+function dashAtt_(r) { return [ms_(r[0]), r[2], r[3], r[4], r[6], r[7], r[8] === 'Y' ? 1 : 0, r[9] === 'Y' ? 1 : 0, r[10], r[11], r[12], r[13], r[14], r[15], r[16] === 'Y' ? 1 : 0]; }
+function dashEv_(r) { return [ms_(r[0]), r[2], r[3], r[4], r[5], r[6], r[7] === 'Y' ? 1 : 0]; }
+function dashOf_(rows, k, ci, map, also) { var out = []; for (var i = 0; i < rows.length; i++) { var r = rows[i]; if (norm_(r[ci]) === k && (!also || also(r))) out.push(map(r)); } return out; }
+function notOpen_(r) { return r[5] !== 'open'; }
+function sheetId_() { return String(props_().getProperty('SHEET_ID') || ''); }
+function dashAll_(k, t0) {
+  var p = rows_('Progress'), d = rows_('Days'), a = rows_('Attempts'), e = rows_('Events');
+  return { progress: dashOf_(p, k, 1, dashProg_), days: dashOf_(d, k, 2, dashDay_), attempts: dashOf_(a, k, 1, dashAtt_), events: dashOf_(e, k, 1, dashEv_, notOpen_),
+    cur: { v: 1, s: sheetId_(), a: a.length + 1, at: a.length ? ms_(a[a.length - 1][0]) : 0, e: e.length + 1, et: e.length ? ms_(e[e.length - 1][0]) : 0, d: d.length + 1, p: t0 } };
+}
+/* rows after row `from` of an add-only sheet, or null when row `from` is no longer the row the device saw last */
+function dashTail_(name, from, fromT) {
+  var sh = sheet_(name), last = sh.getLastRow();
+  if (!(from >= 1) || last < from) return null;
+  if (from >= 2 && ms_(sh.getRange(from, 1).getValue()) !== Number(fromT)) return null;
+  var rows = last > from ? sh.getRange(from + 1, 1, last - from, COLS[name].length).getValues() : [];
+  return { rows: rows, last: last, lastT: rows.length ? ms_(rows[rows.length - 1][0]) : Number(fromT) };
+}
+function dashSince_(k, cur, t0) {
+  if (!cur || cur.v !== 1 || cur.s !== sheetId_() || !(cur.d >= 1) || !(Number(cur.p) > 0)) return null;
+  var A = dashTail_('Attempts', Number(cur.a), cur.at), E = A && dashTail_('Events', Number(cur.e), cur.et); if (!A || !E) return null;
+  var dsh = sheet_('Days'), dLast = dsh.getLastRow(); if (dLast < cur.d) return null;
+  var dFirst = Math.max(2, Number(cur.d) - 3999), dRows = dLast >= dFirst ? dsh.getRange(dFirst, 1, dLast - dFirst + 1, COLS.Days.length).getValues() : [];
+  return { progress: dashProgSince_(k, Number(cur.p) - 600000), days: dashOf_(dRows, k, 2, dashDay_), attempts: dashOf_(A.rows, k, 1, dashAtt_), events: dashOf_(E.rows, k, 1, dashEv_, notOpen_),
+    cur: { v: 1, s: cur.s, a: A.last, at: A.lastT, e: E.last, et: E.lastT, d: dLast, p: t0 } };
+}
+/* this class's Progress rows updated at or after `since`: the narrow columns for every row, the state cell only for those */
+function dashProgSince_(k, since) {
+  var sh = sheet_('Progress'), n = sh.getLastRow() - 1; if (n < 1) return [];
+  var meta = sh.getRange(2, 2, n, 10).getValues(), want = [];   // class … updated
+  for (var i = 0; i < n; i++) if (norm_(meta[i][0]) === k && ms_(meta[i][9]) >= since) want.push(i);
+  if (!want.length) return [];
+  var st = {}, runs = [], a = want[0], b = want[0];   // rows close together are read in one go (a few extra cells cost less than another read)
+  for (var j = 1; j < want.length; j++) { if (want[j] - b <= 40) b = want[j]; else { runs.push([a, b]); a = b = want[j]; } }
+  runs.push([a, b]);
+  if (runs.length > 40) runs = [[want[0], want[want.length - 1]]];   // very scattered: one read of the span
+  runs.forEach(function (r) { var v = sh.getRange(2 + r[0], 12, r[1] - r[0] + 1, 1).getValues(); for (var x = r[0]; x <= r[1]; x++) st[x] = v[x - r[0]][0]; });
+  return want.map(function (x) { var m = meta[x]; return dashProg_(['', m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], st[x]]); });
 }
 function itemsOf_(state) { // compact per-item status for the dashboard: { id: [status, credit, wrong, secs, reveals] }
   var out = {}; try { var s = JSON.parse(state || '{}'), it = s.items || {}; Object.keys(it).forEach(function (id) { var r = it[id]; out[id] = [r.s, r.credit || '', r.wrong || 0, r.secs || 0, r.reveals || 0, r.steps || 0, r.redo ? 1 : 0, Number(r.done) || 0]; }); /* [7]: when it was answered right (2026-11-26: the ledger fills in a lost answer from it) */ } catch (e) {}
