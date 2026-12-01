@@ -96,8 +96,8 @@
       });
     });
   };
-  /* base = a whole class, d = what's new since base.cur: progress and days rows replace the ones with the same student
-     and lesson (and date), attempts and events are added at the end, everything else is d's */
+  /* base = a whole class, d = what's new since base.cur: progress and days rows replace the ones from the same sheet row,
+     attempts and events are added at the end, everything else is d's */
   F.mergeDash = function (base, d) {
     var out = {}; Object.keys(d).forEach(function (k) { if (k !== 'inc' && k !== 'from') out[k] = d[k]; });
     function nm(x) { return String(x == null ? '' : x).trim().toLowerCase(); }
@@ -108,8 +108,9 @@
       add.forEach(function (r) { var k = key(r); if (at[k] != null) res[at[k]] = r; else { at[k] = res.length; res.push(r); } });
       return res;
     }
-    out.progress = swap(base.progress || [], d.progress || [], function (p) { return nm(p.name) + '|' + p.lesson; });
-    out.days = swap(base.days || [], d.days || [], function (r) { return r[0] + '|' + nm(r[1]) + '|' + r[2]; });
+    /* by sheet row (cursor version 2): two rows for the same student and lesson (two check-ins at once) stay two rows */
+    out.progress = swap(base.progress || [], d.progress || [], function (p) { return p.row ? 'r' + p.row : nm(p.name) + '|' + p.lesson; });
+    out.days = swap(base.days || [], d.days || [], function (r) { return r[8] ? 'r' + r[8] : r[0] + '|' + nm(r[1]) + '|' + r[2]; });
     out.attempts = (base.attempts || []).concat(d.attempts || []);
     out.events = (base.events || []).concat(d.events || []);
     out.inc = false;

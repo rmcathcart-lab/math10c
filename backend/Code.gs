@@ -361,27 +361,45 @@ function addDays_(into, recs) { // add day records ({ key, date, lesson, secs, â
 /* "last seen" on the Roster is written at most every 5 minutes per student (the live view has the exact time) */
 function seenRecently_(klass, name) { try { return !!cache_().get('seen:' + norm_(klass) + '|' + norm_(name)); } catch (e) { return false; } }
 function seen_(klass, name) { try { cache_().put('seen:' + norm_(klass) + '|' + norm_(name), '1', 300); } catch (e) {} }
+/* Where a student's Days / Progress row is, remembered in the script cache (2026-12-01). Finding it used to mean reading
+ * the sheet's whole key column on every check-in; with a class answering at once those reads queued the check-ins up
+ * for minutes (Math 15, 2026-12-01: Google turned requests away). The remembered row is always checked (its key is
+ * read with the row, which the update reads anyway); a wrong or forgotten one falls back to reading the key column. */
+function rowsAt_(sheetTag, keys) { var out = {}; if (!keys.length) return out; try { var got = cache_().getAll(keys.map(function (k) { return 'rx:' + sheetTag + ':' + k; })); keys.forEach(function (k) { var v = Number(got['rx:' + sheetTag + ':' + k]); if (v >= 2) out[k] = v; }); } catch (e) {} return out; }
+function rememberRows_(sheetTag, map) { var o = {}; Object.keys(map).forEach(function (k) { if (map[k] >= 2 && ('rx:' + sheetTag + ':' + k).length < 240) o['rx:' + sheetTag + ':' + k] = String(map[k]); }); try { if (Object.keys(o).length) cache_().putAll(o, 21600); } catch (e) {} }
 function upsertDays_(klass, name, recs) {
-  var sh = sheet_('Days'), last = sh.getLastRow(), first = Math.max(2, last - 3999), idx = {}; // recent rows are enough (today)
+  var sh = sheet_('Days'), at = rowsAt_('D', recs.map(function (r) { return r.key; })), left = [], keep = {};
+  recs.forEach(function (r) {   // remembered rows: one read (key + counts) and one write
+    var row = at[r.key]; if (!row) { left.push(r); return; }
+    var v = sh.getRange(row, 1, 1, 10).getValues()[0]; if (v[0] !== r.key) { left.push(r); return; }
+    sh.getRange(row, 6, 1, 5).setValues([[Number(v[5]) + r.secs, Number(v[6]) + r.secsIn, Number(v[7]) + r.answers, Number(v[8]) + r.right, Number(v[9]) + r.first]]);
+  });
+  if (!left.length) return;
+  var last = sh.getLastRow(), first = Math.max(2, last - 3999), idx = {}; // recent rows are enough (today)
   var keys = last >= first ? sh.getRange(first, 1, last - first + 1, 1).getValues() : [];
   for (var i = 0; i < keys.length; i++) idx[keys[i][0]] = first + i;
   var add = [];
-  recs.forEach(function (r) {
+  left.forEach(function (r) {
     var row = idx[r.key];
-    if (row) { var v = sh.getRange(row, 6, 1, 5).getValues()[0]; sh.getRange(row, 6, 1, 5).setValues([[Number(v[0]) + r.secs, Number(v[1]) + r.secsIn, Number(v[2]) + r.answers, Number(v[3]) + r.right, Number(v[4]) + r.first]]); }
+    if (row) { keep[r.key] = row; var v = sh.getRange(row, 6, 1, 5).getValues()[0]; sh.getRange(row, 6, 1, 5).setValues([[Number(v[0]) + r.secs, Number(v[1]) + r.secsIn, Number(v[2]) + r.answers, Number(v[3]) + r.right, Number(v[4]) + r.first]]); }
     else add.push([r.key, r.date, klass, name, r.lesson, r.secs, r.secsIn, r.answers, r.right, r.first]);
   });
-  add.forEach(function (r) { sh.appendRow(r); });
+  rememberRows_('D', keep);
+  add.forEach(function (r) { sh.appendRow(r); });   // a new row is remembered the next time it is looked up
 }
 function appendRows_(name, rows) { var sh = sheet_(name); rows.forEach(function (r) { sh.appendRow(r); }); }
 function upsertProgress_(klass, name, prog, now) {
-  var sh = sheet_('Progress'), last = sh.getLastRow(), keys = last > 1 ? sh.getRange(2, 1, last - 1, 1).getValues() : [], idx = {};
-  keys.forEach(function (k, i) { idx[k[0]] = i + 2; });
-  Object.keys(prog).slice(0, 20).forEach(function (lesson) {
-    var p = prog[lesson] || {}, s = p.summary || {}, key = norm_(klass) + '|' + norm_(name) + '|' + lesson, st = p.state || {};
+  var sh = sheet_('Progress'), lessons = Object.keys(prog).slice(0, 20), pre = norm_(klass) + '|' + norm_(name) + '|', idx = null, keep = {};
+  var at = rowsAt_('P', lessons.map(function (l) { return pre + l; }));
+  function scan() { idx = {}; var last = sh.getLastRow(), keys = last > 1 ? sh.getRange(2, 1, last - 1, 1).getValues() : []; keys.forEach(function (k, i) { idx[k[0]] = i + 2; }); }
+  lessons.forEach(function (lesson) {
+    var p = prog[lesson] || {}, s = p.summary || {}, key = pre + lesson, st = p.state || {};
     var cnt = [Number(s.reqDone) || 0, Number(s.req) || 0, Number(s.reqFirst) || 0, Number(s.extraDone) || 0, Number(s.extra) || 0, Number(s.secs) || 0];
-    if (idx[key]) { // merge with the saved copy, so a device that hasn't loaded the student's work can't shrink it (2026-11-12)
-      var old = sh.getRange(idx[key], 1, 1, 12).getValues()[0], os = null;
+    var row = at[key], old = null;   // a remembered row (checked), else the key column (read once per check-in)
+    if (row) { old = sh.getRange(row, 1, 1, 12).getValues()[0]; if (old[0] !== key) { old = null; row = 0; } }
+    if (!row) { if (!idx) scan(); row = idx[key] || 0; if (row) { old = sh.getRange(row, 1, 1, 12).getValues()[0]; keep[key] = row; } }
+    if (row) { // merge with the saved copy, so a device that hasn't loaded the student's work can't shrink it (2026-11-12)
+      var os = null;
       try { os = JSON.parse(old[11] || 'null'); } catch (e) { os = null; }
       if (os) st = mergeState_(os, st);
       [0, 2, 3, 5].forEach(function (c) { cnt[c] = Math.max(cnt[c], Number(old[4 + c]) || 0); });
@@ -389,10 +407,11 @@ function upsertProgress_(klass, name, prog, now) {
     var state = JSON.stringify(st);
     if (state.length > 45000) { (function () { var t = JSON.parse(state); Object.keys(t.items || {}).forEach(function (id) { var r = t.items[id]; delete r.at; delete r.forms; delete r.steps; delete r.reveals; }); state = JSON.stringify(t); })(); }
     if (state.length > 49000) return; // too big for one cell: keep the saved copy rather than store broken JSON
-    var row = [key, klass, name, clean_(lesson, 20), cnt[0], cnt[1], cnt[2], cnt[3], cnt[4], cnt[5], new Date(now), state];
-    if (idx[key]) sh.getRange(idx[key], 1, 1, row.length).setValues([row]);
-    else { sh.appendRow(row); idx[key] = sh.getLastRow(); }
+    var vals = [key, klass, name, clean_(lesson, 20), cnt[0], cnt[1], cnt[2], cnt[3], cnt[4], cnt[5], new Date(now), state];
+    if (row) sh.getRange(row, 1, 1, vals.length).setValues([vals]);
+    else sh.appendRow(vals);   // a new row is remembered the next time it is looked up
   });
+  rememberRows_('P', keep);
 }
 function liveKey_(klass, name) { return 'lv:' + norm_(klass) + '|' + norm_(name); }
 function setLive_(klass, name, rec) { rec.name = String(name); try { cache_().put(liveKey_(klass, name), JSON.stringify(rec), 21600); } catch (e) {} }
@@ -425,6 +444,8 @@ function classList_() {
  *   Progress          the rows of this class updated since 10 minutes before the last read (the class and updated
  *                     columns are read for every row; the large state column only for those rows)
  *   Roster, live, bell, school days: always in full (small)
+ * Progress and Days rows carry their sheet row number (progress .row, a day's 9th entry), so the page replaces exactly
+ * the rows it got again, duplicates included (cursor version 2, 2026-12-01; a version-1 copy gets one full answer).
  * The answer says inc: true and echoes the cursor it continued (from); the page adds it to its copy. Anything the cursor
  * can't vouch for (another spreadsheet, a sheet that got shorter, an unknown cursor) gets the full answer, which is
  * also what a page that sends no cursor gets, exactly as before. tests/dash_inc_test.js runs this file against a
@@ -443,17 +464,17 @@ function dash_(klass, curTxt) {
   out.ms = Date.now() - t0;
   return out;
 }
-function dashProg_(r) { return { name: r[2], lesson: r[3], reqDone: r[4], req: r[5], reqFirst: r[6], extraDone: r[7], extra: r[8], secs: r[9], updated: ms_(r[10]), items: itemsOf_(r[11]) }; }
-function dashDay_(r) { return [r[1] instanceof Date ? Utilities.formatDate(r[1], TZ, 'yyyy-MM-dd') : String(r[1]), r[3], r[4], r[5], r[6], r[7], r[8], r[9]]; }
+function dashProg_(r, row) { return { row: row, name: r[2], lesson: r[3], reqDone: r[4], req: r[5], reqFirst: r[6], extraDone: r[7], extra: r[8], secs: r[9], updated: ms_(r[10]), items: itemsOf_(r[11]) }; }
+function dashDay_(r, row) { return [r[1] instanceof Date ? Utilities.formatDate(r[1], TZ, 'yyyy-MM-dd') : String(r[1]), r[3], r[4], r[5], r[6], r[7], r[8], r[9], row]; }
 function dashAtt_(r) { return [ms_(r[0]), r[2], r[3], r[4], r[6], r[7], r[8] === 'Y' ? 1 : 0, r[9] === 'Y' ? 1 : 0, r[10], r[11], r[12], r[13], r[14], r[15], r[16] === 'Y' ? 1 : 0]; }
 function dashEv_(r) { return [ms_(r[0]), r[2], r[3], r[4], r[5], r[6], r[7] === 'Y' ? 1 : 0]; }
-function dashOf_(rows, k, ci, map, also) { var out = []; for (var i = 0; i < rows.length; i++) { var r = rows[i]; if (norm_(r[ci]) === k && (!also || also(r))) out.push(map(r)); } return out; }
+function dashOf_(rows, k, ci, map, also, first) { var out = []; for (var i = 0; i < rows.length; i++) { var r = rows[i]; if (norm_(r[ci]) === k && (!also || also(r))) out.push(map(r, (first || 2) + i)); } return out; }   // first: the sheet row of rows[0]
 function notOpen_(r) { return r[5] !== 'open'; }
 function sheetId_() { return String(props_().getProperty('SHEET_ID') || ''); }
 function dashAll_(k, t0) {
   var p = rows_('Progress'), d = rows_('Days'), a = rows_('Attempts'), e = rows_('Events');
   return { progress: dashOf_(p, k, 1, dashProg_), days: dashOf_(d, k, 2, dashDay_), attempts: dashOf_(a, k, 1, dashAtt_), events: dashOf_(e, k, 1, dashEv_, notOpen_),
-    cur: { v: 1, s: sheetId_(), a: a.length + 1, at: a.length ? ms_(a[a.length - 1][0]) : 0, e: e.length + 1, et: e.length ? ms_(e[e.length - 1][0]) : 0, d: d.length + 1, p: t0 } };
+    cur: { v: 2, s: sheetId_(), a: a.length + 1, at: a.length ? ms_(a[a.length - 1][0]) : 0, e: e.length + 1, et: e.length ? ms_(e[e.length - 1][0]) : 0, d: d.length + 1, p: t0 } };
 }
 /* rows after row `from` of an add-only sheet, or null when row `from` is no longer the row the device saw last */
 function dashTail_(name, from, fromT) {
@@ -464,12 +485,12 @@ function dashTail_(name, from, fromT) {
   return { rows: rows, last: last, lastT: rows.length ? ms_(rows[rows.length - 1][0]) : Number(fromT) };
 }
 function dashSince_(k, cur, t0) {
-  if (!cur || cur.v !== 1 || cur.s !== sheetId_() || !(cur.d >= 1) || !(Number(cur.p) > 0)) return null;
+  if (!cur || cur.v !== 2 || cur.s !== sheetId_() || !(cur.d >= 1) || !(Number(cur.p) > 0)) return null;
   var A = dashTail_('Attempts', Number(cur.a), cur.at), E = A && dashTail_('Events', Number(cur.e), cur.et); if (!A || !E) return null;
   var dsh = sheet_('Days'), dLast = dsh.getLastRow(); if (dLast < cur.d) return null;
   var dFirst = Math.max(2, Number(cur.d) - 3999), dRows = dLast >= dFirst ? dsh.getRange(dFirst, 1, dLast - dFirst + 1, COLS.Days.length).getValues() : [];
-  return { progress: dashProgSince_(k, Number(cur.p) - 600000), days: dashOf_(dRows, k, 2, dashDay_), attempts: dashOf_(A.rows, k, 1, dashAtt_), events: dashOf_(E.rows, k, 1, dashEv_, notOpen_),
-    cur: { v: 1, s: cur.s, a: A.last, at: A.lastT, e: E.last, et: E.lastT, d: dLast, p: t0 } };
+  return { progress: dashProgSince_(k, Number(cur.p) - 600000), days: dashOf_(dRows, k, 2, dashDay_, null, dFirst), attempts: dashOf_(A.rows, k, 1, dashAtt_), events: dashOf_(E.rows, k, 1, dashEv_, notOpen_),
+    cur: { v: 2, s: cur.s, a: A.last, at: A.lastT, e: E.last, et: E.lastT, d: dLast, p: t0 } };
 }
 /* this class's Progress rows updated at or after `since`: the narrow columns for every row, the state cell only for those */
 function dashProgSince_(k, since) {
@@ -482,7 +503,7 @@ function dashProgSince_(k, since) {
   runs.push([a, b]);
   if (runs.length > 40) runs = [[want[0], want[want.length - 1]]];   // very scattered: one read of the span
   runs.forEach(function (r) { var v = sh.getRange(2 + r[0], 12, r[1] - r[0] + 1, 1).getValues(); for (var x = r[0]; x <= r[1]; x++) st[x] = v[x - r[0]][0]; });
-  return want.map(function (x) { var m = meta[x]; return dashProg_(['', m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], st[x]]); });
+  return want.map(function (x) { var m = meta[x]; return dashProg_(['', m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], st[x]], 2 + x); });
 }
 function itemsOf_(state) { // compact per-item status for the dashboard: { id: [status, credit, wrong, secs, reveals] }
   var out = {}; try { var s = JSON.parse(state || '{}'), it = s.items || {}; Object.keys(it).forEach(function (id) { var r = it[id]; out[id] = [r.s, r.credit || '', r.wrong || 0, r.secs || 0, r.reveals || 0, r.steps || 0, r.redo ? 1 : 0, Number(r.done) || 0]; }); /* [7]: when it was answered right (2026-11-26: the ledger fills in a lost answer from it) */ } catch (e) {}

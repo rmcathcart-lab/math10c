@@ -14,7 +14,7 @@ SITE = re.search(r"siteName: '([^']+)'", open('js/config.js').read()).group(1)
 CONFIG = "var HW_CONFIG = { siteName: '%s', backend: '%s' };" % (SITE, API)
 def log(): return json.loads(urllib.request.urlopen(API + '__log').read())
 NORM = """(() => { const D = HW.Dash.state.D; const o = JSON.parse(JSON.stringify(D)); ['cur','now','live','ms','inc','from','liveNow'].forEach(k => delete o[k]);
-  const pk = p => p.name + '|' + p.lesson, dk = r => r[0] + '|' + r[1] + '|' + r[2];
+  const pk = p => p.row + '|' + p.name + '|' + p.lesson, dk = r => r[8] + '|' + r[0] + '|' + r[1] + '|' + r[2];
   o.progress = Object.fromEntries(o.progress.map(p => [pk(p), p])); o.days = Object.fromEntries(o.days.map(r => [dk(r), r]));
   return JSON.stringify(o, Object.keys(o).sort()); })()"""
 async def opened(pg):

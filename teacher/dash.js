@@ -245,6 +245,9 @@
   }
   /* where the Teaching Hub's settings are */
   function hubLink(hash, text) { var T = root.TEACH, a = el('a', '', text || 'Universal settings ↗'); a.href = (T ? T.HUB : '../../teaching/') + '#/' + (hash || 'settings'); return a; }
+  /* waiting before asking again when the ledger can't be reached: 15 s, then 30, 60, at most 2 minutes (2026-12-01; asking
+     every 15 s added to the line when the ledger was swamped by a class's check-ins) */
+  function backoff() { st.retryMs = Math.min(120000, st.retryMs ? st.retryMs * 2 : 15000); return st.retryMs; }
   function loadClasses() {
     if (!st.saved) view.innerHTML = '<div class="loading">Opening the ledger…</div>';
     api('classes').then(function (d) {
@@ -255,7 +258,7 @@
       if (!st.classes.some(function (c) { return c.code === st.klass; })) { st.klass = st.classes[0].code; if (st.saved) { st.D = null; st.saved = 0; } }
       loadDash();
     }).catch(function (e) {
-      if (st.saved) { st.offline = true; drawTop(); setTimeout(function () { if (st.saved && st.offline) loadClasses(); }, 15000); return; }   // the saved copy stays up; try again shortly
+      if (st.saved) { st.offline = true; drawTop(); setTimeout(function () { if (st.saved && st.offline) loadClasses(); }, backoff()); return; }   // the saved copy stays up; try again shortly
       view.innerHTML = '<div class="panel"><h2>Can’t reach the ledger</h2><p class="muted">' + esc(e.message) + '</p></div>'; });
   }
   function loadDash(quiet) {
@@ -266,20 +269,24 @@
       if (!st.D) view.innerHTML = '<div class="loading">Loading ' + esc(st.klass) + '…</div>';
       if (!st.D || st.dFor !== k) showSaved(k, seq);
     }
+    if (quiet && st.dashBusy && Date.now() - st.dashBusy < 60000) return Promise.resolve();   // the last one is still on its way
+    var mine = st.dashBusy = Date.now();
     return api('dash', { 'class': k }).then(function (d) {
+      if (st.dashBusy === mine) st.dashBusy = 0;
       st.loading = false;
       if (!d.ok) throw new Error(d.error || 'error');
       if (k !== st.klass) return;   // another class was picked while this one was on its way
       var wasSaved = !!st.saved; if (seq) st.dashDone = seq;
-      st.D = d; st.dFor = k; st.saved = 0; st.offline = false; st.derived = null; mark('fresh'); drawTop();
+      st.D = d; st.dFor = k; st.saved = 0; st.offline = false; st.retryMs = 0; st.derived = null; mark('fresh'); drawTop();
       if (!(quiet && (st.tab === 'powerschool' || st.tab === 'settings')) && !(wasSaved && typing())) render(); // the 2-minute refresh leaves forms being filled in alone
       loadCal();
       whenBank(function () { if (st.warmFor !== st.klass) { st.warmFor = st.klass; warm(st.klass); } });
       clearInterval(st.dashTimer); st.dashTimer = setInterval(function () { if (document.visibilityState === 'visible') loadDash(true); }, 120000);
       clearInterval(st.liveTimer); st.liveTimer = setInterval(pollLive, 10000);
     }).catch(function (e) {
+      if (st.dashBusy === mine) st.dashBusy = 0;
       st.loading = false;
-      if (st.saved && st.dFor === k && st.klass === k) { st.offline = true; drawTop(); setTimeout(function () { if (st.saved && st.klass === k) loadDash(true); }, 15000); return; }   // the saved copy stays up; try again shortly
+      if (st.saved && st.dFor === k && st.klass === k) { st.offline = true; drawTop(); setTimeout(function () { if (st.saved && st.klass === k) loadDash(true); }, backoff()); return; }   // the saved copy stays up; try again shortly
       if (!quiet) view.innerHTML = '<div class="panel"><h2>Couldn’t load the class</h2><p class="muted">' + esc(e.message) + '</p></div>'; });
   }
   /* the class calendar, for the header's Launch Today's Lesson and the Lessons pop-up */
@@ -308,8 +315,9 @@
     }, 600);
   }
   function pollLive() { // every 10 s on any tab: the header's "signed in" count; the Live tab redraws
-    if (!st.D || document.visibilityState !== 'visible') return;
-    api('live', { 'class': st.klass }).then(function (d) { if (d.ok && st.D) { st.D.live = d.live; st.D.liveNow = d.now; updateOnline(); if (st.tab === 'live') render(); } }).catch(function () {});
+    if (!st.D || document.visibilityState !== 'visible' || st.offline || pollLive.busy) return;   // not while the ledger can't be reached
+    pollLive.busy = 1; setTimeout(function () { pollLive.busy = 0; }, 30000);
+    api('live', { 'class': st.klass }).then(function (d) { pollLive.busy = 0; return d; }, function (e) { pollLive.busy = 0; throw e; }).then(function (d) { if (d.ok && st.D) { st.D.live = d.live; st.D.liveNow = d.now; updateOnline(); if (st.tab === 'live') render(); } }).catch(function () {});
   }
   /* header chip: how many of the class are on the site right now (their page checked in within the last 90 s) */
   function onlineCount() {

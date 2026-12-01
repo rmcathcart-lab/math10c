@@ -55,7 +55,7 @@ function strip(d) { var o = JSON.parse(JSON.stringify(d)); ['cur', 'now', 'live'
 function keyed(list, key) { var m = {}; list.forEach(function (x) { m[key(x)] = x; }); return m; }
 function same(merged, full, label) {
   var a = strip(merged), b = strip(full);
-  var pk = function (p) { return p.name + '|' + p.lesson; }, dk = function (r) { return r[0] + '|' + r[1] + '|' + r[2]; };
+  var pk = function (p) { return p.row + '|' + p.name + '|' + p.lesson; }, dk = function (r) { return r[8] + '|' + r[0] + '|' + r[1] + '|' + r[2]; };   // by sheet row: duplicates count
   ok(JSON.stringify(keyed(a.progress, pk)) === JSON.stringify(keyed(b.progress, pk)), label + ': progress');
   ok(a.progress.length === b.progress.length, label + ': progress count ' + a.progress.length + ' vs ' + b.progress.length);
   ok(JSON.stringify(keyed(a.days, dk)) === JSON.stringify(keyed(b.days, dk)) && a.days.length === b.days.length, label + ': days');
@@ -75,12 +75,19 @@ function cont(copy, c) {   // what the teacher page does: ask with the copy's cu
 var day = DAYS, c = 'b';
 NOW.t = start + day * DAY + 3600000;
 var copy = dash(c), fullRead = copy.read;
-ok(copy.cur && copy.cur.v === 1 && !copy.inc, 'a full answer carries a cursor');
+ok(copy.cur && copy.cur.v === 2 && !copy.inc, 'a full answer carries a cursor');
+ok(copy.progress.every(function (p) { return p.row >= 2; }) && copy.days.every(function (r) { return r[8] >= 2; }), 'progress and day rows carry their sheet row');
 var incReads = [];
 for (var step = 0; step < 40; step++) {
   NOW.t += 120000;
   CLASSES.forEach(function (k) { STU[k].forEach(function (s) { if (!rnd(3)) work(k, s, lessonOn(day), 1 + rnd(4), NOW.t - rnd(60000)); }); });
   if (step === 20) ctx.setRoster_(c, 'Block B', STU[c].concat(['New Student']).join('\n'), 'add');
+  if (step === 5 || step === 25) {   // two check-ins at once can each add the same row: a duplicate Days and Progress row
+    var nm0 = STU[c][step], dt = ctx.Utilities.formatDate(new Date(NOW.t), 'x', 'yyyy-MM-dd'), ls0 = lessonOn(day);
+    book.sheets.Days.appendRow([ctx.norm_(c) + '|' + ctx.norm_(nm0) + '|' + dt + '|' + ls0, dt, c, nm0, ls0, 40, 40, 3, 2, 1]);
+    book.sheets.Progress.appendRow([ctx.norm_(c) + '|' + ctx.norm_(nm0) + '|' + ls0, c, nm0, ls0, 1, 10, 1, 0, 4, 40, new Date(NOW.t), '{"items":{}}']);
+    work(c, nm0, ls0, 2, NOW.t);
+  }
   var r = cont(copy, c), full = dash(c);
   ok(r.inc, 'step ' + step + ' is an only-what\'s-new answer');
   same(r.d, full, 'step ' + step);
@@ -102,7 +109,8 @@ var dcopy = dash('d'); NOW.t += 60000; var r3 = cont(dcopy, 'd'); ok(r3.inc && !
 /* ---------------- 4. cursors the ledger must not trust ---------------- */
 var cur = JSON.parse(JSON.stringify(r2.d.cur));
 ok(!dash(c, Object.assign({}, cur, { s: 'another' })).inc, 'another spreadsheet: full answer');
-ok(!dash(c, Object.assign({}, cur, { v: 2 })).inc, 'unknown cursor version: full answer');
+ok(!dash(c, Object.assign({}, cur, { v: 3 })).inc, 'unknown cursor version: full answer');
+ok(!dash(c, Object.assign({}, cur, { v: 1 })).inc, 'a version-1 copy (no row numbers) gets one full answer');
 ok(!dash(c, Object.assign({}, cur, { a: cur.a + 50 })).inc, 'cursor past the end of Attempts: full answer');
 ok(!dash(c, Object.assign({}, cur, { at: cur.at + 1 })).inc, 'last Attempts row changed: full answer');
 ok(!dash(c, Object.assign({}, cur, { et: cur.et - 5 })).inc, 'last Events row changed: full answer');
@@ -126,7 +134,7 @@ F.dashCall({ 'class': c }, 'k', send).then(function (d) {
 }).then(function (d) {
   ok(sent.length === 1 && !sent[0].cur, 'no saved copy: no cursor'); same(d, dash(c), 'no saved copy');
   sent = []; store[F.k('dash', { 'class': c })] = { d: Object.assign({}, r4.d, { cur: Object.assign({}, r4.d.cur, { a: 3 }) }), at: 0 };
-  var real = send; send = function (more) { return real(more).then(function (x) { if (more.cur) { x.inc = true; x.from = { v: 1, other: 1 }; } return x; }); };
+  var real = send; send = function (more) { return real(more).then(function (x) { if (more.cur) { x.inc = true; x.from = { v: 2, other: 1 }; } return x; }); };
   return F.dashCall({ 'class': c }, 'k', send);
 }).then(function (d) {
   ok(sent.length === 2 && !sent[1].cur, 'an answer for some other copy: asks again for everything'); same(d, dash(c), 'after a mismatched answer');
