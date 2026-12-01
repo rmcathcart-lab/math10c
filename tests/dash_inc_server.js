@@ -1,7 +1,7 @@
 // The real backend/Code.gs behind a local web address, on the Apps Script stand-in (tests/gas_emu.js), with weeks of
 // made-up work. For tests/dash_inc_e2e.py and tests/student_send_e2e.py.  node tests/dash_inc_server.js PORT CLASS
 var http = require('http'), url = require('url'), E = require('./gas_emu.js'), ctx = E.ctx;
-var PORT = Number(process.argv[2] || 8790), CLS = process.argv[3] || 'b', LOG = [], POSTS = [], OPEN = { n: 0, max: 0 }, SLOW = 0;
+var PORT = Number(process.argv[2] || 8790), CLS = process.argv[3] || 'b', LOG = [], POSTS = [], OPEN = { n: 0, max: 0 }, SLOW = 0, REFUSE = 0, REFUSED = 0;
 E.NOW.t = Date.now() - 40 * 86400000;
 var names = []; for (var i = 0; i < 24; i++) names.push('Student ' + String.fromCharCode(65 + i) + ' Test');
 ctx.setRoster_(CLS, 'Block B', names.join('\n'), 'replace'); ctx.setRoster_('zz', 'Other', 'Other One\nOther Two', 'replace');
@@ -22,12 +22,19 @@ http.createServer(function (req, res) {
   var u = url.parse(req.url, true), q = u.query; E.NOW.t = Date.now();
   if (u.pathname === '/__work') { names.slice(0, Number(q.students || 8)).forEach(function (s, i) { work(CLS, s, q.lesson || lesson(17), 3, Date.now() - i * 500); }); res.writeHead(200, { 'Access-Control-Allow-Origin': '*' }); return res.end('{"ok":true}'); }
   if (u.pathname === '/__log') { res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }); return res.end(JSON.stringify(LOG)); }
-  if (u.pathname === '/__posts') { res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }); return res.end(JSON.stringify({ posts: POSTS, maxOpen: OPEN.max })); }
+  if (u.pathname === '/__posts') { res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }); return res.end(JSON.stringify({ posts: POSTS, maxOpen: OPEN.max, refused: REFUSED })); }
+  if (u.pathname === '/__refuse') { REFUSE = Number(q.n || 0); res.writeHead(200, { 'Access-Control-Allow-Origin': '*' }); return res.end('{"ok":true}'); }
+  if (u.pathname === '/__dropprog') {   // the ledger never got this student's saved work (tests the page sending it again)
+    var ps = E.BOOKS.ledger1.sheets.Progress, keep = ps.data.filter(function (r, i) { return i === 0 || String(r[2]) !== q.name; }); ps.data = keep;
+    res.writeHead(200, { 'Access-Control-Allow-Origin': '*' }); return res.end('{"ok":true}');
+  }
+  if (u.pathname === '/__prog') { var pr = E.BOOKS.ledger1.sheets.Progress.data.filter(function (r) { return String(r[2]) === q.name; }); res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }); return res.end(JSON.stringify(pr.map(function (r) { return [r[3], r[11]]; }))); }
   if (u.pathname === '/__slow') { SLOW = Number(q.ms || 0); res.writeHead(200, { 'Access-Control-Allow-Origin': '*' }); return res.end('{"ok":true}'); }
   if (req.method === 'POST') {   // a student's check-in, run by the real doPost (tests/student_send_e2e.py); __slow makes the ledger slow
     var chunks = []; req.on('data', function (c) { chunks.push(c); });
     return req.on('end', function () {
       var txt = Buffer.concat(chunks).toString('utf8'), b = {}; try { b = JSON.parse(txt); } catch (e) {}
+      if (REFUSE > 0) { REFUSE--; REFUSED++; res.writeHead(500, { 'Content-Type': 'text/html' }); return res.end('<html>Too many simultaneous invocations</html>'); }   // Google turning it away: no CORS header
       OPEN.n++; OPEN.max = Math.max(OPEN.max, OPEN.n);
       setTimeout(function () {
         E.NOW.t = Date.now(); var o; try { o = ctx.doPost({ postData: { contents: txt } }).t; } catch (e) { o = JSON.stringify({ ok: false, error: String(e) }); }

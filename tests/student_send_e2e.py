@@ -1,7 +1,10 @@
 """A student's page sending to the ledger (js/ledger.js, 2026-12-01), end to end: the real student site against the real
 backend/Code.gs (tests/dash_inc_server.js). A signed-in student works in a lesson while answers are logged every 2 s; the
-ledger is quick, then slow (20 s a check-in), then quick again. Checked: one send at a time, answers batched, every
-answer in the Attempts sheet exactly once, saved work arrives, the student's "where I am" stays current, no page errors.
+ledger is quick, then slow (20 s a check-in), then turns sends away (as Google does when 30 are running), then is quick
+again. Then the page closes while its last send is turned away, and the site is opened again; then the ledger loses the
+student's saved work and the site is opened again. Checked: one send at a time, answers batched, every answer in the
+Attempts sheet exactly once, saved work arrives, the latest "where I am" arrives, the closing send arrives on the next
+visit, the lost saved work is sent again on the next visit, no page errors.
   node tests/dash_inc_server.js 8790 b &   python3 -m http.server 8821 &   python3 tests/student_send_e2e.py"""
 import asyncio, json, os, re, sys, urllib.request, urllib.parse
 from playwright.async_api import async_playwright
@@ -37,7 +40,8 @@ async def main():
             for _ in range(secs // 2): n += 1; await pg.evaluate(js, n); await pg.wait_for_timeout(2000)
         await work(40)                                 # a quick ledger
         get('__slow?ms=20000'); await work(60)          # a slow ledger: 20 s a check-in
-        get('__slow?ms=0'); await work(20); await pg.wait_for_timeout(70000)   # quick again, then everything due is sent
+        get('__slow?ms=0'); get('__refuse?n=4'); await work(40)   # Google turns the next 4 sends away
+        await work(20); await pg.wait_for_timeout(70000)   # quick again, then everything due is sent
         P = get('__posts'); posts = P['posts'][start:]
         got = [a for x in posts for a in x['attempts'] if a.startswith('e2e')]
         print('sends: %d (%d with answers, %d with saved work); most at once: %d' % (len(posts), sum(1 for x in posts if x['attempts']), sum(1 for x in posts if x['progress']), P['maxOpen']))
@@ -48,6 +52,19 @@ async def main():
         ok(any(x['progress'] for x in posts), 'saved work arrives')
         ok(all('"ok":true' in x['answer'] for x in posts), 'the ledger accepted every send: %s' % [x['answer'] for x in posts if '"ok":true' not in x['answer']][:2])
         last = [x['status'] for x in posts if x['status']][-1]; ok(last and last.get('item') == 'e2e%d' % n, 'the latest "where I am" arrives (%s)' % (last or {}).get('item'))
+        ok(P['refused'] >= 4, 'sends were turned away and sent again (%d)' % P['refused'])
+        # the page closes while Google turns its last send away; the site is opened again
+        get('__refuse?n=50')   # every send around the close is turned away
+        await pg.evaluate("n => HW.Ledger.push({ t: 'attempt', lesson: HW.App.cur().lesson.id, item: 'e2e' + n, label: 'Q', verdict: 'correct', tryNo: 1 })", n + 1); n += 1
+        await pg.close(); await asyncio.sleep(1); get('__refuse?n=0')
+        ok(not any('e2e%d' % n in x['attempts'] for x in get('__posts')['posts']), 'the closing send was turned away')
+        pg = await c.new_page(); pg.on('pageerror', lambda e: errs.append(str(e)))
+        await pg.goto(BASE + '#/'); await pg.wait_for_timeout(9000)
+        ok(any('e2e%d' % n in x['attempts'] for x in get('__posts')['posts']), 'opened again: the answer from the closing send arrives')
+        # the ledger loses the student's saved work (as when a last save was turned away); the site is opened again
+        get('__dropprog?name=' + urllib.parse.quote(name)); ok(get('__prog?name=' + urllib.parse.quote(name)) == [], 'the ledger has no saved work for the student')
+        await pg.reload(); await pg.wait_for_timeout(15000)
+        pr = get('__prog?name=' + urllib.parse.quote(name)); ok(len(pr) >= 1 and pr[0][0] == LESSON, 'opened again: the page sends the saved work the ledger was missing (%s)' % [r[0] for r in pr])
         stu = get('?action=student&key=k&class=b&name=' + urllib.parse.quote(name))
         inSheet = [a for a in json.dumps(stu.get('attempts', [])).split('"') if a.startswith('e2e')]
         ok(sorted(inSheet) == sorted('e2e%d' % i for i in range(1, n + 1)), 'the Attempts sheet holds each answer once (%d rows)' % len(inSheet))

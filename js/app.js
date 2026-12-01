@@ -94,7 +94,7 @@
   function signOut(msg) { L.flush(true); clearTimeout(RS.timer); RS = { state: 'off', tries: 0, timer: null, pend: {}, at: 0, fresh: false }; ME = null; session = null; ls(SESSION, null); L.session = null; S = null; location.hash = '#/'; renderSignIn(msg); }
   function startSession(sess) {
     session = sess; ls(SESSION, JSON.stringify(sess)); L.session = { klass: sess.klass, name: sess.name, token: sess.token, device: deviceId() };
-    loadState(); L.start();
+    loadState(); L.start(); if (L.resendUnsent) L.resendUnsent();   // work a closing page sent earlier goes again (ledger.js)
     RS = { state: 'off', tries: 0, timer: null, pend: {}, at: 0, fresh: false }; ME = null;
     if (L.enabled) loadRemote();
     route();
@@ -117,6 +117,9 @@
       var changed = d.lessons ? merge(d.lessons) : false;
       RS.state = 'ok'; RS.at = Date.now(); RS.tries = 0;
       if (changed) { saveState(); RS.fresh = true; }
+      /* lessons where this device is further along than the ledger's copy (its last save never arrived, e.g. Google
+         turned it away at the end of a class) go again now, so the teacher's ledger catches up (2026-12-01) */
+      aheadOf(d.lessons || {}).forEach(function (lid) { RS.pend[lid] = 1; });
       var pend = Object.keys(RS.pend); RS.pend = {}; pend.forEach(pushProgress);
       var blk = (d.times && d.times.block) || '';
       if (blk !== (session.block || '')) { session.block = blk; ls(SESSION, JSON.stringify(session)); if (cur.lesson) drawNav(); }
@@ -145,6 +148,13 @@
   function restoreBox() { var b = el('div', 'hidden'); b.id = 'restore-note'; b.setAttribute('role', 'status'); setTimeout(restoreNote, 0); return b; }
   /* server copy vs this device: per item keep the further-along record */
   function rank(r) { return r ? ({ 'new': 0, open: 1, shown: 2, done: 3 }[r.s] || 0) * 1e6 + (r.wrong || 0) + (r.v || 0) * 10 : -1; }
+  function aheadOf(remote) {
+    return Object.keys(S.lessons || {}).filter(function (lid) {
+      var mine = S.lessons[lid], rs = remote[lid] || {}, ri = rs.items || {};
+      if (!mine || !HW.lessons[lid]) return false;
+      return Object.keys(mine.items || {}).some(function (id) { return rank(mine.items[id]) > rank(ri[id]) && mine.items[id].s && mine.items[id].s !== 'new'; }) || (mine.secs || 0) > (rs.secs || 0) + 60;
+    });
+  }
   function merge(remote) {
     var changed = false;
     Object.keys(remote).forEach(function (lid) {

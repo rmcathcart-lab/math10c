@@ -306,9 +306,24 @@ function doPost(e) {
     if (!who) return json_({ ok: false, error: 'badtoken' });
     var klass = who.klass, name = who.name, now = Date.now(), block = blockFor_(klass), off = noSchool_();
     var att = [], evs = [], days = {}, dev = clean_(body.device, 40);
+    /* Events carry an id (2026-12-01): a page now sends again whatever Google turned away, and what a closing page sent,
+     * so the ledger can get the same event twice. Ids it already wrote (kept 6 h in the cache) are skipped. New ones are
+     * noted as their rows go in (answers, then events, then time); day counts that fail to write wait in the cache for the
+     * next check-in. So a check-in that failed halfway is finished, never doubled, when it comes again. */
+    var idKey = 'ev:' + norm_(klass) + '|' + norm_(name), seenIds = [], seenSet = {}, newIds = [], noted = {};
+    var evIn = (body.events || []).slice(0, 300).filter(function (ev) { return ev && ev.t; });
+    if (evIn.some(function (ev) { return ev.id; })) {
+      try { seenIds = JSON.parse(cache_().get(idKey) || '[]'); } catch (e) { seenIds = []; }
+      seenIds.forEach(function (i) { seenSet[i] = 1; });
+      evIn = evIn.filter(function (ev) { var id = ev.id ? String(ev.id).slice(0, 24) : ''; if (!id) return true; if (seenSet[id]) return false; seenSet[id] = 1; newIds.push({ id: id, t: ev.t }); return true; });
+    }
+    function noteIds(types) {
+      var add = newIds.filter(function (x) { return !noted[x.id] && (!types || types.indexOf(x.t) >= 0); }); if (!add.length) return;
+      add.forEach(function (x) { noted[x.id] = 1; }); seenIds = seenIds.concat(add.map(function (x) { return x.id; })).slice(-1500);
+      try { cache_().put(idKey, JSON.stringify(seenIds), 21600); } catch (e) {}
+    }
     function dayRec(lesson, at) { var d = day_(at), key = norm_(klass) + '|' + norm_(name) + '|' + lesson + '|' + d; return days[key] || (days[key] = { key: key, date: d, lesson: lesson, secs: 0, secsIn: 0, answers: 0, right: 0, first: 0 }); }
-    (body.events || []).slice(0, 300).forEach(function (ev) {
-      if (!ev || !ev.t) return;
+    evIn.forEach(function (ev) {
       var at = Number(ev.at) || now; if (at > now + 60000 || at < now - 7 * 864e5) at = now;
       var inC = inClass_(block, off, at, now), lesson = clean_(ev.lesson, 20);
       if (ev.t === 'attempt') {
@@ -325,7 +340,7 @@ function doPost(e) {
     var stt = body.status || {};
     setLive_(klass, name, { view: clean_(stt.view, 10), lesson: clean_(stt.lesson, 20), item: clean_(stt.item, 12), label: clean_(stt.label, 30), away: !!stt.away, at: now, since: Number(stt.at) || now, inClass: inClass_(block, off, now, now), dev: dev });
     var dk = Object.keys(days).filter(function (k) { return days[k].secs || days[k].answers; }), seenDue = !seenRecently_(klass, name);
-    if (!att.length && !evs.length && !dk.length && !body.progress && !seenDue) return json_({ ok: true, wrote: 0 });
+    if (!att.length && !evs.length && !dk.length && !body.progress && !seenDue) { noteIds(); return json_({ ok: true, wrote: 0 }); }
     /* time-on-task alone (a page that only says "still here") is added up in the cache and written about once a minute */
     var bk = 'tk:' + norm_(klass) + '|' + norm_(name), buf = null;
     try { buf = JSON.parse(cache_().get(bk) || 'null'); } catch (e) {}
@@ -333,21 +348,30 @@ function doPost(e) {
     addDays_(recs, dk.map(function (k) { return days[k]; }));
     if (!att.length && !evs.length && !body.progress && !seenDue && dk.every(function (k) { return !days[k].answers; })) {
       var since = (buf && buf.since) || now;
-      if (now - since < 60000) { try { cache_().put(bk, JSON.stringify({ since: since, days: recs }), 21600); } catch (e) {} return json_({ ok: true, wrote: 0 }); }
+      if (now - since < 60000) { try { cache_().put(bk, JSON.stringify({ since: since, days: recs }), 21600); } catch (e) {} noteIds(); return json_({ ok: true, wrote: 0 }); }
     }
     /* No script lock here (2026-10-29): with a class online, check-ins arrive several a second and waiting for one lock
      * each queued them up until sign-ins timed out. New rows go in with appendRow (one atomic step, safe side by side);
      * a student's own Days/Progress rows are updated in place (those sheets never delete rows, so row numbers hold).
      * Only "last seen" on the Roster (rows move when the teacher removes a student) takes the lock, briefly. */
+    // answers, then the day counts and time they add to, then events: each noted as done as it goes in (see above)
     if (att.length) appendRows_('Attempts', att);
+    noteIds(['attempt']);
+    var rk = Object.keys(recs), dayKept = false;
+    if (rk.length) {
+      try { upsertDays_(klass, name, rk.map(function (k) { return recs[k]; })); }
+      catch (e) { dayKept = true; try { cache_().put(bk, JSON.stringify({ since: now - 60000, days: recs }), 21600); } catch (e2) {} }   // written with the next check-in
+    }
+    if (buf && !dayKept) { try { cache_().remove(bk); } catch (e) {} }
+    noteIds(['tick']);
     if (evs.length) appendRows_('Events', evs);
-    var rk = Object.keys(recs); if (rk.length) upsertDays_(klass, name, rk.map(function (k) { return recs[k]; }));
-    if (buf) { try { cache_().remove(bk); } catch (e) {} }
+    noteIds(['event']);
     if (body.progress) upsertProgress_(klass, name, body.progress, now);
     if (seenDue) {
       var lock = LockService.getScriptLock();
       if (lock.tryLock(3000)) { try { var st = findStudent_(klass, name); if (st) sheet_('Roster').getRange(st.row, 6).setValue(new Date(now)); seen_(klass, name); } finally { lock.releaseLock(); } }
     }
+    noteIds();
     return json_({ ok: true, wrote: att.length });
   } catch (err) { return json_({ ok: false, error: String(err) }); }
 }

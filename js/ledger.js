@@ -1,8 +1,10 @@
 /* Talking to the teacher's ledger (Google Apps Script web app, see backend/Code.gs).
  * Reads:  GET  <backend>?action=…  (fetch without cookies; JSONP fallback)
- * Writes: POST <backend>  text/plain JSON { class, name, token, events, status, progress } (no-cors; with sendBeacon when
- *         the page is hidden or closed). Since 2026-12-01: one send at a time, answers and events at most every 15 s,
- *         saved work at most every 60 s, and longer gaps while the ledger is slow (see L.flush).
+ * Writes: POST <backend>  text/plain JSON { class, name, token, events, status, progress } (with sendBeacon when the page
+ *         is hidden or closed). Since 2026-12-01: one send at a time, answers and events at most every 15 s, saved work
+ *         at most every 60 s, and longer gaps while the ledger is slow (see L.flush). Each send's answer is read: a send
+ *         Google turned away goes again, and every event carries an id so the ledger never counts one twice. What a
+ *         closing page sends is also kept on the device and sent again later (see "unsent" below).
  * With no backend configured, everything stays on the device. */
 (function (root) {
   'use strict';
@@ -54,7 +56,8 @@
   function setOk(v) { if (L.ok !== v) { L.ok = v; L.listeners.forEach(function (fn) { try { fn(v); } catch (e) {} }); } }
   L.onStatus = function (fn) { L.listeners.push(fn); };
 
-  L.push = function (ev, urgent) { if (!L.session) return; ev.at = ev.at || Date.now(); L.queue.push(ev); if (urgent) L.flushSoon(400); };
+  function rid() { return Date.now().toString(36).slice(-5) + Math.random().toString(36).slice(2, 9); }
+  L.push = function (ev, urgent) { if (!L.session) return; ev.at = ev.at || Date.now(); ev.id = ev.id || rid(); L.queue.push(ev); if (urgent) L.flushSoon(400); };
   L.setStatus = function (st, urgent) { L.status = Object.assign({ at: Date.now() }, st); if (urgent) { L.statusDirty = true; L.flushSoon(300); } };
   L.setProgress = function (lessonId, summary, state) { L.progress[lessonId] = { summary: summary, state: state }; };
   var soon = null;
@@ -79,9 +82,35 @@
     var body = { 'class': s.klass, name: s.name, token: s.token, device: s.device, events: data ? L.queue.splice(0, 200) : [], status: L.status, sent: now };
     if (data) L.lastData = now;
     var keys = Object.keys(L.progress); if (prog && keys.length) { body.progress = L.progress; L.progress = {}; L.lastProg = now; }
+    if (data && mode !== 'beacon') addUnsent(body);
     L.statusDirty = false;
     return body;
   }
+  /* "unsent": what this page sent while it was being hidden or closed (sendBeacon can't tell whether Google took it, and
+   * at the end of a class Google turns some away). It is kept on the device and goes again with the next send, from this
+   * page or the next time the site is opened, until a send that carried it is answered ok. The ledger skips events it
+   * already has (by id) and merges saved work, so sending twice is harmless. Events older than 5 h are dropped: the
+   * ledger only remembers ids for 6 h. (2026-12-01) */
+  var UNSENT = 'hw:unsent', MAXAGE = 5 * 3600000;
+  function readUnsent() { try { var u = JSON.parse(localStorage.getItem(UNSENT) || 'null'); return u && u.events ? u : null; } catch (e) { return null; } }
+  function writeUnsent(u) { try { if (u && (u.events.length || Object.keys(u.progress || {}).length)) localStorage.setItem(UNSENT, JSON.stringify(u)); else localStorage.removeItem(UNSENT); } catch (e) {} }
+  function keepUnsent(body) {
+    var s = L.session, u = readUnsent(); if (!s) return;
+    if (!u || u.klass !== s.klass || u.name !== s.name) u = { klass: s.klass, name: s.name, events: [], progress: {} };
+    var have = {}; u.events.forEach(function (e) { have[e.id] = 1; });
+    (body.events || []).forEach(function (e) { if (e.id && !have[e.id]) u.events.push(e); });
+    Object.keys(body.progress || {}).forEach(function (k) { u.progress[k] = body.progress[k]; });
+    var cut = Date.now() - MAXAGE; u.events = u.events.filter(function (e) { return (e.at || 0) > cut; }).slice(-400);
+    u.gen = (u.gen || 0) + 1; writeUnsent(u);
+  }
+  function addUnsent(body) {
+    var s = L.session, u = readUnsent(); if (!u || u.klass !== s.klass || u.name !== s.name) return;
+    var cut = Date.now() - MAXAGE, have = {}; body.events.forEach(function (e) { have[e.id] = 1; });
+    u.events.forEach(function (e) { if ((e.at || 0) > cut && !have[e.id] && body.events.length < 300) body.events.push(e); });
+    var up = u.progress || {}; Object.keys(up).forEach(function (k) { body.progress = body.progress || {}; if (!body.progress[k]) body.progress[k] = up[k]; });
+    body._unsent = u.gen || 0;   // not sent (removed before sending): which stash this send carried
+  }
+  function sentUnsent(gen) { var u = readUnsent(); if (u && (u.gen || 0) === gen) writeUnsent(null); }
   /* mode: 'beacon' (page closing: everything, now), 'due' (the timer found something due), 'soon' (a quick status);
      L.flush() with no mode sends everything now (not used by the site itself) */
   L.flush = function (beacon, mode) {
@@ -90,7 +119,9 @@
     else if (!mode) mode = 'all';
     else if (mode !== 'all' && (L.busy() || (L.waitUntil && Date.now() < L.waitUntil) || (mode === 'soon' && Date.now() - L.lastPost < STATUS_GAP))) { if (mode === 'soon') L.statusDirty = true; return; }   // it goes with the next send
     var body = payload(mode); if (!body) return;
+    var carried = body._unsent; delete body._unsent;
     var txt = JSON.stringify(body), t0 = Date.now(); L.lastPost = t0;
+    if (mode === 'beacon') keepUnsent(body);   // it goes again later unless a send that carries it is answered ok
     if (mode === 'beacon' && navigator.sendBeacon) { try { if (navigator.sendBeacon(URL, new Blob([txt], { type: 'text/plain;charset=utf-8' }))) return; } catch (e) {} }
     var mine = L.inFlight = t0;
     function done(okay) {
@@ -98,12 +129,28 @@
       var took = Date.now() - t0;
       if (okay && took > 4000) L.waitUntil = Math.max(L.waitUntil || 0, Date.now() + Math.min(60000, took));   // slow ledger: give it room
     }
-    try { // no-cors, as before 2026-10-29 (the server no longer waits for a lock, so there is no 'busy' answer to read)
-      fetch(URL, { method: 'POST', mode: 'no-cors', credentials: 'omit', keepalive: txt.length < 60000, headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: txt })
-        .then(function () { done(true); setOk(true); }, function () { done(false); setOk(false); requeue(body); L.waitUntil = Date.now() + 10000 + Math.random() * 10000; });
+    /* The answer is read (2026-12-01): until then sends were no-cors, so a send Google turned away (at most 30 requests
+     * run at once; a class finishing together reaches that) looked like it had gone, and the work in it was lost. Now
+     * anything but { ok: true } puts the events and saved work back to go again; the ledger skips events it already has. */
+    function failed() { done(false); setOk(false); requeue(body); L.waitUntil = Date.now() + 10000 + Math.random() * 10000; }
+    try {
+      fetch(URL, { method: 'POST', credentials: 'omit', redirect: 'follow', keepalive: txt.length < 60000, headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: txt })
+        .then(function (r) { return r.text(); })
+        .then(function (t) {
+          var d = null; try { d = JSON.parse(t); } catch (e) {}
+          if (d && d.ok) { done(true); setOk(true); if (carried != null) sentUnsent(carried); return; }
+          if (d && d.error === 'badtoken') { done(true); return; }   // signed out elsewhere (PIN reset): the page signs in again; nothing to resend
+          failed();
+        }, failed);
     } catch (e) { if (L.inFlight === mine) L.inFlight = 0; requeue(body); }
   };
-  function requeue(body) { L.queue = (body.events || []).concat(L.queue).slice(-500); if (body.progress) Object.keys(body.progress).forEach(function (k) { if (!L.progress[k]) L.progress[k] = body.progress[k]; }); }
+  function requeue(body) {
+    var have = {}; L.queue.forEach(function (e) { if (e.id) have[e.id] = 1; });
+    L.queue = (body.events || []).filter(function (e) { return !e.id || !have[e.id]; }).concat(L.queue).slice(-500);
+    if (body.progress) Object.keys(body.progress).forEach(function (k) { if (!L.progress[k]) L.progress[k] = body.progress[k]; });
+  }
+  /* the site opened (or a student signed in) with work a closing page sent earlier: send it again soon */
+  L.resendUnsent = function () { var u = readUnsent(), s = L.session; if (u && s && u.klass === s.klass && u.name === s.name) { L.lastData = 0; L.flushSoon(3000); } };
   L.start = function () {
     if (L.timer) return;
     L.timer = setInterval(function () {

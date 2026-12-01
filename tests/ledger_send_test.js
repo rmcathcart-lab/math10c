@@ -7,8 +7,8 @@
 var fs = require('fs'), vm = require('vm'), path = require('path');
 var SRC = fs.readFileSync(process.env.LEDGER_SRC || path.join(__dirname, '..', 'js', 'ledger.js'), 'utf8');   // LEDGER_SRC: compare another copy
 var fails = 0; function ok(c, m) { if (!c) { fails++; console.log('FAIL', m); } }
-function world(serverMs) {
-  var W = { now: 0, timers: [], seq: 0, posts: [], open: 0, maxOpen: 0, beacons: [], down: false, serverMs: serverMs };
+function world(serverMs, store) {
+  var W = { now: 0, timers: [], seq: 0, posts: [], open: 0, maxOpen: 0, beacons: [], down: false, serverMs: serverMs, refused: 0, store: store || {} };
   function addT(fn, ms, rep) { var t = { id: ++W.seq, at: W.now + Math.max(0, ms || 0), fn: fn, rep: rep ? Math.max(1, ms) : 0 }; W.timers.push(t); return t.id; }
   var win = {
     HW: {}, HW_CONFIG: { backend: 'https://ledger.example/exec' }, console: console, JSON: JSON, Math: Math, Object: Object, String: String, Number: Number, Array: Array, Promise: Promise,
@@ -16,12 +16,18 @@ function world(serverMs) {
     setInterval: function (f, ms) { return addT(f, ms, true); }, clearInterval: function (id) { W.timers = W.timers.filter(function (t) { return t.id !== id; }); },
     document: { addEventListener: function (n, f) { W['on_' + n] = f; }, createElement: function () { return {}; }, head: { appendChild: function () {} }, visibilityState: 'visible' },
     addEventListener: function (n, f) { W['on_' + n] = f; },
-    navigator: { sendBeacon: function (u, blob) { W.beacons.push(JSON.parse(blob.txt)); return true; } },
+    navigator: { sendBeacon: function (u, blob) { if (!W.beaconLost) W.beacons.push(JSON.parse(blob.txt)); return true; } },
+    localStorage: { getItem: function (k) { return k in W.store ? W.store[k] : null; }, setItem: function (k, v) { W.store[k] = String(v); }, removeItem: function (k) { delete W.store[k]; } },
     Blob: function (parts) { this.txt = parts.join(''); },
     fetch: function (url, opt) {
       var body = JSON.parse(opt.body); W.open++; W.maxOpen = Math.max(W.maxOpen, W.open);
       return new Promise(function (res, rej) {
-        addT(function () { W.open--; if (W.down) rej(new Error('network')); else { W.posts.push({ at: W.now, body: body }); res({}); } }, typeof W.serverMs === 'function' ? W.serverMs(W) : W.serverMs, false);
+        addT(function () {
+          W.open--;
+          if (W.down) return rej(new Error('network'));
+          if (W.refuse && W.refuse(W)) { W.refused++; return res({ text: function () { return Promise.resolve('<html>Too many simultaneous invocations</html>'); } }); }   // Google turned it away
+          W.posts.push({ at: W.now, body: body }); res({ text: function () { return Promise.resolve('{"ok":true,"wrote":0}'); } });
+        }, typeof W.serverMs === 'function' ? W.serverMs(W) : W.serverMs, false);
       });
     }
   };
@@ -49,7 +55,9 @@ function answering(W) {   // an answer every 3 s, a status change with it, saved
   W.L.setStatus({ view: 'lesson', lesson: 'u1l1', item: 'q' + n }, true);
   if (W.now % 6000 === 0) W.L.setProgress('u1l1', { reqDone: n }, { n: n });
 }
-function delivered(W) { var a = []; W.posts.concat(W.beacons.map(function (b) { return { body: b }; })).forEach(function (p) { (p.body.events || []).forEach(function (e) { if (e.t === 'attempt') a.push(e.n); }); }); return a; }
+/* the attempts the ledger keeps: each id once (the ledger skips ids it already has), in the order they first arrived */
+function delivered(W) { var a = [], seen = {}; W.posts.concat(W.beacons.map(function (b) { return { body: b }; })).forEach(function (p) { (p.body.events || []).forEach(function (e) { if (e.t === 'attempt' && !seen[e.id]) { seen[e.id] = 1; a.push(e.n); } }); }); return a; }
+function sameSet(a, from, to) { return inOrder(a.slice().sort(function (x, y) { return x - y; }), from, to); }
 function inOrder(a, from, to) { var want = []; for (var i = from; i <= to; i++) want.push(i); return JSON.stringify(a) === JSON.stringify(want); }
 
 (async function () {
@@ -86,6 +94,30 @@ function inOrder(a, from, to) { var want = []; for (var i = from; i <= to; i++) 
   /* 4. a send that never comes back is let go after 6 minutes */
   n = 0; var H = world(function (W) { W.fetches = (W.fetches || 0) + 1; return W.fetches === 1 ? 9e9 : 300; }); await H.run(30000, answering); await H.run(400000);
   ok(H.posts.length > 0, 'a send that never answers does not stop the page for good');
+
+  /* 6. Google turns away a third of the sends (as at the end of a class on 2026-12-01) */
+  n = 0; var R = world(300); R.refuse = function () { return Math.random() < 0.33; }; await R.run(300000, answering); R.refuse = null; await R.run(120000);
+  console.log('a third of sends turned away: ' + R.refused + ' turned away, all sent again');
+  ok(R.refused > 3 && sameSet(delivered(R), 1, n), 'turned-away sends: every answer still arrives (' + delivered(R).length + ' of ' + n + ')');
+  var rp = R.posts.filter(function (p) { return p.body.progress; }); ok(rp.length && rp[rp.length - 1].body.progress.u1l1.state.n === n - (n % 2), 'turned-away sends: the latest saved work arrives');
+  ok(R.maxOpen === 1, 'turned-away sends: still one at a time');
+
+  /* 7. the page closes and its last send is lost (the beacon was turned away); the site is opened again later */
+  n = 0; var store = {}, K = world(300, store); await K.run(20000, answering);
+  K.L.push({ t: 'attempt', n: ++n }); K.L.setProgress('u1l1', {}, { n: 'final' }); K.beaconLost = true; K.L.flush(true);
+  ok(!delivered(K).includes(n), 'the closing send was lost');
+  ok(store['hw:unsent'] && JSON.parse(store['hw:unsent']).events.some(function (e) { return e.n === n; }), 'what the closing page sent is kept on the device');
+  var K2 = world(300, store); K2.now = K.now + 3600000; K2.L.resendUnsent(); await K2.run(20000);
+  ok(delivered(K2).includes(n), 'opened again an hour later: the lost answer arrives');
+  var kp = K2.posts.filter(function (p) { return p.body.progress; }); ok(kp.length && kp[0].body.progress.u1l1.state.n === 'final', 'and the lost saved work');
+  ok(!store['hw:unsent'], 'and the kept copy is cleared once the ledger says ok');
+  /* the page hides (beacon, maybe lost) and comes back: the next send carries the kept copy again */
+  n = 0; var store2 = {}, V = world(300, store2); await V.run(20000, answering); V.beaconLost = true; V.L.push({ t: 'attempt', n: ++n }); V.L.flush(true); V.beaconLost = false;
+  await V.run(70000); ok(delivered(V).includes(n) && !store2['hw:unsent'], 'hidden and back: the next send carries what the hidden page sent, then it is cleared');
+  /* another student signs in on the same device: the kept copy is not sent under their name */
+  var store3 = { 'hw:unsent': JSON.stringify({ klass: 'b', name: 'Someone Else', events: [{ t: 'attempt', id: 'x1', n: 999, at: 1 }], progress: {}, gen: 1 }) };
+  var O = world(300, store3); O.L.resendUnsent(); O.L.push({ t: 'attempt', n: 1 }); await O.run(30000);
+  ok(!delivered(O).includes(999), 'another student\'s kept copy is never sent under this student\'s name');
 
   /* 5. closing the page sends everything at once */
   n = 0; var C = world(300); await C.run(20000, answering); C.L.push({ t: 'attempt', n: ++n }); C.L.setProgress('u1l1', {}, { n: 'last' }); C.L.flush(true);

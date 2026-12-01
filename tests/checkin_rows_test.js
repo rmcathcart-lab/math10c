@@ -2,13 +2,15 @@
 // node tests/checkin_rows_test.js
 //
 // The same made-up stream of check-ins is written by two copies of Code.gs on the in-memory Apps Script (tests/gas_emu.js):
-// the one before this change (git HEAD~ or $OLD_GAS) and this one. The Days and Progress sheets they end up with must be
+// the one before remembered rows (found with git log, or $OLD_REV / $OLD_GAS) and this one. The Days and Progress sheets they end up with must be
 // identical, also when the cache forgets rows and when a teacher deletes a Days or Progress row by hand. Reads per
 // check-in are counted: a remembered row must not read the key column again.
 var fs = require('fs'), path = require('path'), cp = require('child_process'), os = require('os');
 var ROOT = path.join(__dirname, '..');
 var oldSrc = process.env.OLD_GAS || path.join(os.tmpdir(), 'old_code_' + process.pid + '.gs');
-if (!process.env.OLD_GAS) fs.writeFileSync(oldSrc, cp.execSync('git show ' + (process.env.OLD_REV || 'HEAD') + ':backend/Code.gs', { cwd: ROOT }));
+// the old copy: the commit before the one that added remembered rows (or $OLD_REV)
+var oldRev = process.env.OLD_REV || (String(cp.execSync("git log -S 'function rowsAt_' --format=%H -- backend/Code.gs", { cwd: ROOT })).trim().split('\n').pop() || 'HEAD') + '~1';
+if (!process.env.OLD_GAS) fs.writeFileSync(oldSrc, cp.execSync('git show ' + oldRev + ':backend/Code.gs', { cwd: ROOT }));
 function load(file) {
   Object.keys(require.cache).forEach(function (k) { if (/gas_emu\.js$/.test(k)) delete require.cache[k]; });
   process.env.GAS_CODE = file || ''; var E = require('./gas_emu.js'); delete process.env.GAS_CODE; return E;
