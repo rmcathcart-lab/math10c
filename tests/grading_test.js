@@ -35,6 +35,16 @@ eq('parse/pack round trip', TC.packMarks(TC.parseMarks(packed).m, TC.parseMarks(
 var d2 = { kind: 'test', items: [{ l: 'u1l2', i: '1a' }, { l: 'u1l2', i: '1b' }] }, i2 = TC.items(d2);
 console.log('levels of the two parts:', i2.map(function (x) { return x.it.level; }).join(' '));
 var g2 = TC.outcomeGrades(d2, 'cc'); eq('only lower boxes: capped', ['PRG', 'EMG', 'BEG', 'LIM', 'NM'].indexOf(g2.outcomes[0].ind) >= 0, true);
+// an outcome with no Mastery questions doesn't pull the unit grade down; its indicator stays capped (Ryan, 2026-12-08)
+(function () {
+  var it0 = items.filter(function (x) { return TC.BOX[x.it.level] !== 'M'; }), dN = { kind: 'test', items: it0.map(function (x) { return { l: x.l || x.lesson.id, i: x.it.id }; }) }, iN = TC.items(dN);
+  var gN = TC.outcomeGrades(dN, iN.map(function () { return 'c'; }).join(''));
+  eq('no Mastery questions, all right: indicator capped, unit grade 100', [gN.outcomes.every(function (o) { return o.ind === 'PRG' && o.unitPct === 100; }), gN.unit], [true, 100]);
+  var gH = TC.outcomeGrades(dN, iN.map(function (x) { return TC.BOX[x.it.level] === 'P' ? 's' : 'c'; }).join(''));
+  eq('no Mastery questions, Progressing box 2/3: no lift', gH.outcomes.every(function (o) { return o.unitPct === o.pct; }), true);
+  eq('exit slips are unchanged', TC.outcomeGrades(dN, iN.map(function () { return 'c'; }).join(''), { exit: true }).outcomes.every(function (o) { return o.unitPct === o.pct; }), true);
+  eq('outcomes with Mastery questions are unchanged', TC.outcomeGrades(def, marks(function () { return 's'; })).outcomes.every(function (o) { return o.unitPct === o.pct; }), true);
+})();
 // partial credit letters from recognized codes
 var P = ctx.HW.PARTIAL || { small: {}, big: {} };
 console.log('partial.js codes: small ' + Object.keys(P.small || {}).length + ', big ' + Object.keys(P.big || {}).length);

@@ -712,3 +712,4 @@ body.dash .topbar .top-upd.is-saved { display: inline; color: #9a6700; font-weig
 .tbl.tt-res tbody tr:hover td.tt-m.m-w, .tbl.tt-res tbody tr:hover td.tt-m.m-W { background: #f7d2cd; }
 .tbl.tt-res tbody tr:hover td.tt-m.m-f, .tbl.tt-res tbody tr:hover td.tt-m.m-T, .tbl.tt-res tbody tr:hover td.tt-m.m-s { background: #ffe6a3; }
 .tbl.tt-res tbody tr:hover td.tt-m.m-g, .tbl.tt-res tbody tr:hover td.tt-m.m-O { background: #facdb4; }
+.tt-lift { color: #5a6b2e; }

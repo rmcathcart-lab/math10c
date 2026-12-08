@@ -154,7 +154,8 @@
    * harder box, then one step down per partial easier box and two per box below half, flagged "Check this". The percent
    * sits in the indicator's band by progress toward the next rung (a stepped-down result: the band's middle). Mastery-box
    * multiple choice counts fully only when the student has at least half of the box's other points; otherwise half.
-   * The unit grade is the average of the outcome percents (EXT and REV outcomes left out: HW.NO_LEVEL). */
+   * The unit grade is the average of the outcome percents (EXT and REV outcomes left out: HW.NO_LEVEL); an outcome with
+   * no Mastery questions counts in it as if its hardest box on the test were the top (unitPct, see outcomeGrades). */
   TC.SECURE = 3 / 4; TC.PARTIAL = 1 / 2;
   TC.BANDS = { NM: [0, 25], LIM: [25, 45], BEG: [45, 55], EMG: [55, 65], PRG: [65, 75], ADV: [75, 85], MAS: [85, 100] };
   TC.LADDER = ['NM', 'LIM', 'BEG', 'EMG', 'PRG', 'ADV', 'MAS'];
@@ -214,12 +215,22 @@
         return harder.some(function (h) { return box[h].total; }) ? 1 : 0;
       }
       var g = TC.indicator(frac('B', ['P', 'M']), frac('P', ['M']), frac('M', []));
-      var fin = pm.fin[o];
-      return { outcome: o, boxes: box, auto: g.ind, autoPct: g.pct, note: g.note, mcHalved: box.mcHalved, ind: fin || g.ind, pct: fin ? (fin === g.ind ? g.pct : TC.midPct(fin)) : g.pct, set: !!fin };
+      var fin = pm.fin[o], pct = fin ? (fin === g.ind ? g.pct : TC.midPct(fin)) : g.pct, unitPct = pct, lift = null;
+      /* An outcome with no Mastery questions on a test can't rise above Progressing, so it pulled the unit grade down
+         (Ryan, 2026-12-08, Math 15 Unit 5; same rule in all four courses): for the unit grade only, a missing harder box
+         takes the score of the hardest box on the test when that box is secure (a secure Progressing box counts as
+         Mastery); the outcome's own indicator stays capped. A set indicator counts as set, unless it is the rule's own. */
+      if (!(opts && opts.exit) && !box.M.total && (box.P.total || box.B.total) && (!fin || fin === g.ind)) {
+        var topF = box.P.total ? box.P.earned / box.P.total : box.B.earned / box.B.total;
+        // only a secure top box lifts: below that the ladder stops there anyway, and a copied score would look like a harder box over a hole
+        var u = topF < TC.SECURE ? { pct: 0 } : TC.indicator(frac('B', ['P', 'M']), box.P.total ? frac('P', ['M']) : topF, topF);
+        if (u.pct > pct) { unitPct = u.pct; lift = u.ind; }
+      }
+      return { outcome: o, boxes: box, auto: g.ind, autoPct: g.pct, note: g.note, mcHalved: box.mcHalved, ind: fin || g.ind, pct: pct, set: !!fin, unitPct: unitPct, liftedTo: lift };
     });
     var NOL = HW.NO_LEVEL || { EXT: 1 }, counted = outs.filter(function (x) { return !NOL[x.outcome]; }), points = 0;
     items.forEach(function (x) { points += TC.credit(marks.charAt(x.pos)); });
-    return { outcomes: outs, unit: counted.length ? Math.round(counted.reduce(function (a, x) { return a + x.pct; }, 0) / counted.length) : 0, points: Math.round(points * 100) / 100, total: items.length };
+    return { outcomes: outs, unit: counted.length ? Math.round(counted.reduce(function (a, x) { return a + x.unitPct; }, 0) / counted.length) : 0, points: Math.round(points * 100) / 100, total: items.length };
   };
   TC.fmtPoints = function (p) { var w = Math.floor(p + 1e-9), f = p - w; return (w || !f ? String(w) : '') + (Math.abs(f - 1 / 3) < 0.02 ? '⅓' : Math.abs(f - 2 / 3) < 0.02 ? '⅔' : Math.abs(f - 0.5) < 0.02 ? '½' : Math.abs(f - 1 / 6) < 0.02 ? '⅙' : Math.abs(f - 5 / 6) < 0.02 ? '⅚' : f > 0.02 ? '.' + Math.round(f * 100) : ''); };
 })(window);
