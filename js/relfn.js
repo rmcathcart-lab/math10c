@@ -275,6 +275,9 @@
     var forms = opt.forms || null, tagNeeded = opt.tag !== false;
     return function (resp) {
       var r = parseSet(resp);
+      /* values typed without braces ("8" or "2, 5"): only right values earn the braces nudge (2/3 on a test); other values are
+         checked as the list they are (Ryan, 2026-12-08: a domain of "8" for 0 ≤ h ≤ 3 was kept at 2/3 as "set-no-braces") */
+      if (!r.ok && r.why === 'no-braces') { var rb = parseSet('\\{' + String(resp) + '\\}'); if (rb.ok && !setEq(rb.set, T)) r = rb; }
       if (!r.ok) return form(r.why === 'empty' ? 'empty' : 'set-' + r.why, WHY[r.why] || WHY.unreadable);
       if (setEq(r.set, T)) {
         if (r.v && V && r.v !== V) return form('set-letter', 'Right set — but use the variable ' + t(V) + ' here.');
@@ -286,6 +289,9 @@
       if (other && other.ok && setEq(r.set, other.set)) return wrong('set-swap', 'That’s the ' + (opt.otherName || 'other set') + '. The <b>domain</b> is the set of inputs (first coordinates); the <b>range</b> is the set of outputs (second coordinates).' + ((opt.v || tp.v) && other.v && other.v !== V ? ' This one is about ' + t(V) + ', not ' + t(other.v) + '.' : ''));
       var A = canon(r.set), B = canon(T);
       if (A.kind === 'int' && B.kind === 'list') return wrong('set-discrete', 'Here there are only separate values (points, not a solid line), so <b>list</b> them in braces, e.g. ' + t('\\{1, 3, 5\\}') + '.');
+      // a list for an interval: the "list instead of an inequality" mistake (partial credit) only when the values belong to the
+      // interval (e.g. its endpoints); a value outside it is simply wrong (Ryan, 2026-12-08: "8" for 0 ≤ h ≤ 3)
+      if (A.kind === 'list' && B.kind === 'int' && !A.vals.every(function (x) { return B.parts.some(function (p) { return (x > p.lo || (p.lc && feq(x, p.lo)) || feq(x, p.lo)) && (x < p.hi || feq(x, p.hi)); }); })) return wrong('set-values', 'Check your values: ' + (A.vals.length === 1 ? 'that value isn’t' : 'some of those values aren’t') + ' in the set.');
       if (A.kind === 'list' && B.kind === 'int') return wrong('set-continuous', 'Here every value in between is included too (a solid line or curve), so use an inequality or interval, not a list.');
       if (A.kind === 'list') {
         var miss = B.vals.filter(function (x) { return !A.vals.some(function (y) { return feq(x, y); }); }), extra = A.vals.filter(function (x) { return !B.vals.some(function (y) { return feq(x, y); }); });

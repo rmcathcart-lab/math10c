@@ -279,14 +279,17 @@
     opt = opt || {};
     return function (resp) {
       resp = resp || [];
-      var firstForm = null, firstWrong = null;
+      // a wrong box decides; then an empty box (an unfinished answer: at most 1/3 on a test), before any "right value, wrong
+      // form" box (Ryan, 2026-12-08: Domain "8" with Range left empty kept 2/3 from the Domain's form nudge)
+      var firstForm = null, firstWrong = null, firstEmpty = null;
       for (var i = 0; i < checkers.length; i++) {
         var r = checkers[i](resp[i] == null ? '' : resp[i]);
         if (r.v === 'correct') continue;
         var lab = opt.labels ? opt.labels[i] : 'Box ' + (i + 1), out = { v: r.v, code: r.code, hint: (lab ? '<b>' + lab + ':</b> ' : '') + (r.hint || 'Check this one again.') };
-        if (r.v === 'form') { if (!firstForm) firstForm = out; } else if (!firstWrong) firstWrong = out;
+        if (r.v === 'form' && /^(empty|blank|blank-box)$/.test(r.code || '')) { if (!firstEmpty) firstEmpty = out; }
+        else if (r.v === 'form') { if (!firstForm) firstForm = out; } else if (!firstWrong) firstWrong = out;
       }
-      return firstWrong || firstForm || ok();
+      return firstWrong || firstEmpty || firstForm || ok();
     };
   };
 
