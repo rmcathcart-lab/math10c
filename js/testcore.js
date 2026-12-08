@@ -75,7 +75,8 @@
   TC.inputType = function (lesson, it) { try { return HW.makeInstance(lesson, it, 1, 1).input.type; } catch (e) { return '?'; } };
   TC.blank = function blank(v) {
     if (v == null || v === '' || v === false) return true;
-    if (typeof v === 'string') return !v.trim() || /^\s*(\\placeholder\{\})?\s*$/.test(v);
+    // empty braces or brackets left by the math keyboard ("{ }", "{( )}") count as blank too (Ryan, 2026-12-08)
+    if (typeof v === 'string') return !v.trim() || !v.replace(/\\(left|right)\.?|\\[lr]brace|\\placeholder\{\}|\\[{}]|\\[,;:! ]|[{}()\[\]\s]/g, '');
     if (typeof v === 'number') return false;
     if (Array.isArray(v)) return v.every(blank);
     if (typeof v === 'object') { var ks = Object.keys(v); return !ks.length || ks.every(function (k) { return blank(v[k]); }); }
