@@ -527,6 +527,15 @@ const SCALES = [1, 1.25, 1.5];
 function calc() {
   if (C) return C;
   C = window.HW.Calc.get();
+  /* The calculator lives in the toolbar's layer (#hud), so while the page is pinch-zoomed it stays on the screen at its
+   * normal size, like the toolbar (Ryan, 2026-12-09: zoomed in on a question, the calculator grew too big to see).
+   * Pointer positions and the screen size are turned into that layer's coordinates for dragging and placing it. */
+  const hud = document.getElementById('hud');
+  if (hud) {
+    hud.appendChild(C.node);
+    C.node.hwLocal = (x, y) => { const vv = window.visualViewport, z = (vv && vv.scale) || 1; return vv ? { x: (x - vv.offsetLeft) * z, y: (y - vv.offsetTop) * z } : { x, y }; };
+    C.node.hwBounds = () => ({ w: hud.clientWidth || innerWidth, h: hud.clientHeight || innerHeight });
+  }
   const head = C.node.querySelector('.calc-head'), tools = h('div', 'calc-tools');
   const big = h('button', 'calc-size', 'Size'); big.type = 'button'; big.title = 'Make the calculator bigger or smaller';
   big.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -537,14 +546,15 @@ function calc() {
   const show = C.show;
   C.show = function () { show(); place(true); };
   addEventListener('resize', () => { if (C.isOpen()) place(true); });
+  if (window.visualViewport) visualViewport.addEventListener('resize', () => { if (C.isOpen()) setTimeout(() => place(true), 0); });   // keep it on the screen when the zoomed view changes size
   return C;
 }
 function place(keep) {
   const box = C.node; box.style.transform = 'scale(' + scale + ')';
-  const w = box.offsetWidth * scale, ht = box.offsetHeight * scale;
+  const w = box.offsetWidth * scale, ht = box.offsetHeight * scale, a = box.hwBounds ? box.hwBounds() : { w: innerWidth, h: innerHeight };
   let x = parseFloat(box.style.left), y = parseFloat(box.style.top);
-  if (!keep || isNaN(x)) { x = innerWidth - w - 18; y = innerHeight - ht - 18; }
-  x = Math.max(4, Math.min(innerWidth - w - 4, x)); y = Math.max(62, Math.min(innerHeight - ht - 4, y));
+  if (!keep || isNaN(x)) { x = a.w - w - 18; y = a.h - ht - 18; }
+  x = Math.max(4, Math.min(a.w - w - 4, x)); y = Math.max(62, Math.min(a.h - ht - 4, y));
   box.style.left = x + 'px'; box.style.top = y + 'px'; box.style.right = 'auto'; box.style.bottom = 'auto';
 }
 const KEYMAP = { '÷': 'div', '×': 'mul', '+': 'add', '−': 'sub', '-': 'sub', '^': 'pow', '(': 'lp', ')': 'rp', '=': 'enter', ENTER: 'enter', '√': '2nd sqrt', 'ˣ√': '2nd root', 'x²': 'sq', 'x³': 'pow 3', 'x⁻¹': 'inv', 'π': 'pi', CLEAR: 'clear', '(−)': 'neg', 'F◂▸D': '2nd fd', 'ab/c': 'frac', 'd/e': '2nd mixed', EE: '2nd ee', '%': '2nd pct', DRG: 'drg', sin: 'sin', cos: 'cos', tan: 'tan', 'sin⁻¹': '2nd asin', 'cos⁻¹': '2nd acos', 'tan⁻¹': '2nd atan' };

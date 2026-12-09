@@ -455,8 +455,13 @@
     close.addEventListener('click', function () { api.hide(); });
     // drag by the head (desktop)
     var drag = null;
-    head.addEventListener('pointerdown', function (e) { if (e.target === close) return; var r = box.getBoundingClientRect(); drag = { dx: e.clientX - r.left, dy: e.clientY - r.top }; head.setPointerCapture(e.pointerId); });
-    head.addEventListener('pointermove', function (e) { if (!drag) return; var x = Math.max(0, Math.min(innerWidth - box.offsetWidth, e.clientX - drag.dx)), y = Math.max(0, Math.min(innerHeight - 40, e.clientY - drag.dy)); box.style.left = x + 'px'; box.style.top = y + 'px'; box.style.right = 'auto'; box.style.bottom = 'auto'; });
+    /* A page can put the calculator in a layer of its own (the lesson pages keep it in the toolbar's layer, which stays
+       the same size while the page is pinch-zoomed): box.hwLocal(clientX, clientY) turns a pointer position into that
+       layer's coordinates and box.hwBounds() gives its size. Without them it is the screen, as before. (2026-12-09) */
+    function pt(e) { return box.hwLocal ? box.hwLocal(e.clientX, e.clientY) : { x: e.clientX, y: e.clientY }; }
+    function area() { return box.hwBounds ? box.hwBounds() : { w: innerWidth, h: innerHeight }; }
+    head.addEventListener('pointerdown', function (e) { if (e.target === close) return; var p = pt(e); drag = { dx: p.x - box.offsetLeft, dy: p.y - box.offsetTop }; head.setPointerCapture(e.pointerId); });
+    head.addEventListener('pointermove', function (e) { if (!drag) return; var p = pt(e), a = area(), x = Math.max(0, Math.min(a.w - box.offsetWidth, p.x - drag.dx)), y = Math.max(0, Math.min(a.h - 40, p.y - drag.dy)); box.style.left = x + 'px'; box.style.top = y + 'px'; box.style.right = 'auto'; box.style.bottom = 'auto'; });
     head.addEventListener('pointerup', function () { drag = null; });
     // physical keyboard while the calculator has focus
     var KB = { '0': '0', '1': '1', '2': '2', '3': '3', '4': '4', '5': '5', '6': '6', '7': '7', '8': '8', '9': '9', '.': '.', '+': 'add', '-': 'sub', '*': 'mul', '/': 'div', '^': 'pow', '(': 'lp', ')': 'rp', 'Enter': 'enter', '=': 'enter', 'Backspace': 'del', 'Delete': 'del', 'Escape': 'clear', 'ArrowLeft': 'left', 'ArrowRight': 'right', 'ArrowUp': 'up', 'ArrowDown': 'down', '%': 'pct', '!': 'fact' };
