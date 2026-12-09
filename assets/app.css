@@ -139,6 +139,14 @@ body.lesson .view { max-width: 1240px; }
 .fb-more { margin-top: 8px; padding-top: 8px; border-top: 1px dashed rgba(0, 0, 0, .12); color: var(--ink2); }
 .fb-left { font-size: 13px; color: #8a6514; margin-top: 6px; }
 .fb-ans { font-size: 19px; margin-top: 4px; }
+/* your answer next to the right one once the answer is shown (2026-12-09) */
+.ans-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 8px; }
+.ans-compare .cmp { background: #fff; border: 1px solid var(--line2); border-left-width: 4px; border-radius: 10px; padding: 10px 14px; min-width: 0; overflow-x: auto; }
+.ans-compare .cmp-mine { border-left-color: var(--shown-line); }
+.ans-compare .cmp-right { border-left-color: var(--good-line); }
+.ans-compare .cmp-mark { display: inline-block; width: 1.1em; font-weight: 800; }
+.ans-compare .cmp-mine .cmp-mark { color: #b3423a; }
+.ans-compare .cmp-right .cmp-mark { color: #2b7a4b; }
 .solution { margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; background: #fcfbf8; }
 .solution summary { cursor: pointer; padding: 10px 14px; font-weight: 650; color: var(--ink2); }
 .sol-body { padding: 4px 16px 14px; font-size: 16px; line-height: 1.7; }

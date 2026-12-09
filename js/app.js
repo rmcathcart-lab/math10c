@@ -1073,7 +1073,7 @@
     }
     if (shown) {
       fb.className = 'feedback shown';
-      fb.innerHTML = '<div class="fb-title">Here’s the answer</div><div class="fb-ans">' + HW.tex(inst.answer) + '</div>';
+      fb.innerHTML = '<div class="fb-title">Here’s the answer</div>' + (r.lastHtml ? compareHtml(r.lastHtml, inst) : '<div class="fb-ans">' + HW.tex(inst.answer) + '</div>');
       card.appendChild(fb);
       card.appendChild(solutionBlock(inst, true));
       var acts2 = el('div', 'qactions');
@@ -1106,6 +1106,15 @@
     return b;
   }
   function drawTries(node, inst, used) { var n = inst.tries, out = ''; for (var i = 0; i < n; i++) out += '<i class="' + (i < n - used ? 'left' : 'used') + '"></i>'; node.innerHTML = out; node.title = (n - used) + ' of ' + n + ' tries left before the answer is shown'; }
+  /* the student's last answer next to the right one, once the answer is shown (Ryan, 2026-12-09: students said
+     "that's what I put" when it wasn't, because their own answer disappeared when the answer appeared) */
+  function compareHtml(mineHtml, inst) {
+    return '<div class="ans-compare">' +
+      '<div class="cmp cmp-mine"><div class="ans-label"><span class="cmp-mark">✗</span> Your answer</div><div class="ans-val">' + (mineHtml || '—') + '</div></div>' +
+      '<div class="cmp cmp-right"><div class="ans-label"><span class="cmp-mark">✓</span> Correct answer</div><div class="ans-val">' + HW.tex(inst.answer) + '</div></div>' +
+      '</div>';
+  }
+  function lastAnswerHtml(inst, resp) { var h = ''; try { h = answerHtml(inst, resp); } catch (e) {} if (h && h.length > 6000) h = esc(answerText(inst, resp)); return h; }
   function solutionBlock(inst, open) {
     var d = el('details', 'solution'); if (open) d.open = true;
     d.innerHTML = '<summary>Worked solution</summary><div class="sol-body">' + HW.tex(inst.solution) + '</div>';
@@ -1161,8 +1170,9 @@
     var tries = document.querySelector('.qcard .tries'); if (tries) drawTries(tries, inst, tv);
     if (w.mark && inst.input.type === 'mc') w.mark(resp);
     if (tv >= inst.tries) {
-      if (cur.practice) { showFb(fb, 'shown', 'Here’s the answer', ''); fb.appendChild(el('div', 'fb-ans', HW.tex(inst.answer))); fb.appendChild(solutionBlock(inst, true)); w.disable(true); cur.ptv = 0; return; }
-      r.s = 'shown'; r.reveals = (r.reveals || 0) + 1; touch(lesson.id);
+      var mine = lastAnswerHtml(inst, resp);
+      if (cur.practice) { showFb(fb, 'shown', 'Here’s the answer', ''); fb.insertAdjacentHTML('beforeend', compareHtml(mine, inst)); fb.appendChild(solutionBlock(inst, true)); w.disable(true); cur.ptv = 0; return; }
+      r.s = 'shown'; r.reveals = (r.reveals || 0) + 1; r.lastHtml = mine; touch(lesson.id);
       L.push({ t: 'event', type: 'reveal', lesson: lesson.id, item: it.id, at: Date.now() + 5 }, true);
       drawNav(); drawCard(); return;
     }
@@ -1181,7 +1191,7 @@
     setTimeout(function () { try { nb.focus(); } catch (e) {} }, 30);
   }
   function newVersion(lesson, it, why) {
-    var r = IR(lesson.id, it.id); r.v = (r.v || 0) + 1;
+    var r = IR(lesson.id, it.id); r.v = (r.v || 0) + 1; delete r.lastHtml;   // the shown answer's comparison belongs to the old version
     if (it.q.shared) LS(lesson.id).qv[it.q.num] = (LS(lesson.id).qv[it.q.num] || 0) + 1;
   }
 
