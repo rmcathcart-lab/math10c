@@ -212,7 +212,7 @@
     if (ed.items.length) out.push({ id: 'DEMO-X1', test: 'B-u2l2x', title: ed.title, kind: 'exit', launched: s2, closed: s2 + 11 * 60000, released: s2 + 3 * 3600000, def: ed, rows: finishedRows(ed, 'DEMO-X1', s2 + 30000) });
     return (T.sessions = out);
   }
-  function sessionList() { return sessions().slice().sort(function (a, b) { return b.launched - a.launched; }).map(function (s) { return { id: s.id, test: s.test, title: s.title, kind: s.kind, launched: s.launched, closed: s.closed, released: s.released, results: s.rows.length }; }); }
+  function sessionList() { return sessions().slice().sort(function (a, b) { return b.launched - a.launched; }).map(function (s) { return { id: s.id, test: s.test, title: s.title, kind: s.kind, launched: s.launched, closed: s.closed, released: s.released, results: s.rows.length, student: s.student || '', makeup: !!(s.def && s.def.makeup) }; }); }
   function tresults(sid) {
     var s = sessions().filter(function (x) { return x.id === sid; })[0]; if (!s) return { ok: false, error: 'unknown session' };
     return { ok: true, session: { id: s.id, test: s.test, 'class': CODE, title: s.title, kind: s.kind, launched: s.launched, closed: s.closed, released: s.released, def: s.def },
@@ -233,7 +233,7 @@
     if (HW.TestCore.timing(def) === 'period') T.live.endsAt = now + 45 * 60000;   // the demo class's period: 45 minutes from now
     return { ok: true, live: liveInfo() };
   }
-  function liveInfo() { var L = T.live; if (!L) return null; var o = { id: L.id, test: L.test, title: L.title, kind: L.kind, launched: L.launched, ending: !!L.ending, extra: L.extra, unlock: L.unlock, submit: L.submit, endsAt: L.endsAt || 0 }; if (L.who) o.who = L.who; return o; }
+  function liveInfo() { var L = T.live; if (!L) return null; var o = { id: L.id, test: L.test, title: L.title, kind: L.kind, launched: L.launched, ending: !!L.ending, extra: L.extra, unlock: L.unlock, submit: L.submit, endsAt: L.endsAt || 0 }; if (L.who) o.who = L.who; if (L.def && L.def.makeup) { o.makeup = 1; o.makeupFor = L.def.makeupFor || ''; } return o; }
   function liveKeyOf(who) { return who ? CODE + '|' + key(who) : CODE; }
   function liveMap() { var m = {}; if (T.live) m[liveKeyOf(T.live.who)] = liveInfo(); return m; }
   function isMine(who) { return T.live && (T.live.who || '') === (who || ''); }
@@ -315,6 +315,21 @@
   }
   function retestSet(id, status) { var x = retestList().filter(function (r) { return r.id === id; })[0]; if (!x) return { ok: false, error: 'unknown request' }; x.status = status; x.updated = Date.now(); if (status === 'requested') x.session = ''; return { ok: true }; }
 
+  /* missed tests: who didn't write each of the class's tests (Zoe never does any work, so she missed the unit test) */
+  function missed() {
+    var list = [], wrote = [];
+    sessions().forEach(function (s) {
+      if (s.kind === 'exit') return;
+      list.push({ id: s.id, test: s.test, title: s.title, launched: s.launched, closed: s.closed, def: s.def, student: s.student || '' });
+      s.rows.forEach(function (r) { var n = -1; if (r.status === 'ended') n = Object.keys(r.answers || {}).length; wrote.push({ session: s.id, name: r.name, status: r.status, n: n }); });
+    });
+    return { ok: true, sessions: list, wrote: wrote, roster: PEOPLE.map(function (p) { return { name: p.name, first: 0, last: p.never ? 0 : Date.now() - 3600000 }; }), skip: (T.mskip || []).slice(), live: liveMap(), now: Date.now() };
+  }
+  function missedSkip(op, sid, name) {
+    var k = sid + '|' + key(name); T.mskip = (T.mskip || []).filter(function (x) { return x !== k; }); if (op === 'add') T.mskip.push(k);
+    return { ok: true, skip: T.mskip.slice() };
+  }
+
   /* the requests the dashboard makes, answered for the demo class. real = the real ledger (for the list of your tests). */
   function api(action, p, real) {
     p = p || {};
@@ -359,6 +374,21 @@
         if (!t && /^B-/.test(p.test || '') && HW.DashTests) t = HW.DashTests.builtin(String(p.test).slice(2));
         if (!t || !t.def) return { ok: false, error: 'unknown test' };
         var r = launch(t.def, t.id, x.name); if (r.ok) { x.status = 'open'; x.session = r.live.id; x.updated = Date.now(); x.test = t.id; } return r;
+      });
+      case 'missed': return ok(missed());
+      case 'missedskip': return ok(missedSkip(p.op, p.session, p.name));
+      case 'launchfor': return real('tests', {}).then(function (d) { // the demo runs one live test at a time
+        var its = []; try { its = JSON.parse(p.items || '[]'); } catch (e) {}
+        var done = [], failed = [];
+        its.forEach(function (it) {
+          var t = d && d.ok ? (d.tests || []).filter(function (q) { return q.id === it.test; })[0] : null;
+          if (!t && /^B-/.test(it.test || '') && HW.DashTests) t = HW.DashTests.builtin(String(it.test).slice(2));
+          if (!t || !t.def) return failed.push({ name: it.name, error: 'unknown test' });
+          var def = Object.assign({}, t.def, { makeup: 1, makeupFor: it['for'] || '' });
+          var r = launch(def, t.id, it.name); if (!r.ok) return failed.push({ name: it.name, error: r.error === 'live' ? 'the demo class runs one test at a time' : r.error });
+          done.push(it.name);
+        });
+        return { ok: true, done: done, failed: failed };
       });
       case 'launch': return real('tests', {}).then(function (d) {
         var t = d && d.ok ? (d.tests || []).filter(function (x) { return x.id === p.test; })[0] : null;

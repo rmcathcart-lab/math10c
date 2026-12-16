@@ -57,7 +57,7 @@
   /* Reads are shared: the same request while one is on its way gets that one's answer, and a few slow ones (the tests,
      sessions, retests, calendar) are kept for 15 s so tabs that ask for the same thing don't each wait on Apps Script.
      Anything else is a change: it drops what's kept, so the next read is fresh. */
-  var READS = { classes: 1, dash: 1, live: 1, student: 1, cal: 1, tests: 1, tlive: 1, retests: 1, sessions: 1, tresults: 1 }, KEEP = { tests: 1, sessions: 1, retests: 1, cal: 1 };
+  var READS = { classes: 1, dash: 1, live: 1, student: 1, cal: 1, tests: 1, tlive: 1, retests: 1, sessions: 1, tresults: 1, missed: 1 }, KEEP = { tests: 1, sessions: 1, retests: 1, missed: 1, cal: 1 };
   var flying = {}, kept = {}, writeHooks = [];
   function api(action, params) {
     if (!READS[action]) { flying = {}; kept = {}; var p = rawApi(action, params); p.then(function () { writeHooks.forEach(function (f) { try { f(action, params); } catch (e) {} }); }, function () {}); return p; }
@@ -164,8 +164,11 @@
   root.addEventListener('scroll', queueFloat, { passive: true }); root.addEventListener('resize', queueFloat);
   if (root.MutationObserver) new MutationObserver(queueFloat).observe(view, { childList: true, subtree: true });
   /* the tabs, in groups: right now · practice · exit slips and tests · the plan · reporting and setup */
-  var TAB_GROUPS = [[['live', 'Live']], [['progress', 'Progress'], ['outcomes', 'Outcomes'], ['questions', 'Questions'], ['student', 'Student']], [['exits', 'Exit slips'], ['tests', 'Tests'], ['retests', 'Retests']], [['calendar', 'Calendar']], [['powerschool', 'PowerSchool'], ['settings', 'Settings']]];
-  function tabLabel(id, name) { var n = id === 'retests' && HW.Dash && HW.Dash.retestCount; return name + (n ? ' <span class="tab-badge" title="Retest requests waiting">' + n + '</span>' : ''); }
+  var TAB_GROUPS = [[['live', 'Live']], [['progress', 'Progress'], ['outcomes', 'Outcomes'], ['questions', 'Questions'], ['student', 'Student']], [['exits', 'Exit slips'], ['tests', 'Tests'], ['missed', 'Missed tests'], ['retests', 'Retests']], [['calendar', 'Calendar']], [['powerschool', 'PowerSchool'], ['settings', 'Settings']]];
+  function tabLabel(id, name) {
+    var n = HW.Dash && (id === 'retests' ? HW.Dash.retestCount : id === 'missed' ? HW.Dash.missedCount : 0);
+    return name + (n ? ' <span class="tab-badge" title="' + (id === 'missed' ? 'Students with a test to make up' : 'Retest requests waiting') + '">' + n + '</span>' : '');
+  }
   function tabs() {
     var t = el('nav', 'tabs'); t.setAttribute('aria-label', 'Ledger');
     TAB_GROUPS.forEach(function (g, gi) {
@@ -180,7 +183,7 @@
     return t;
   }
   function goTab(id) { st.tab = id; ls('hw:ttab', id); render(); root.scrollTo(0, 0); }
-  function updateBadge() { var b = document.querySelector('.tab[data-tab="retests"]'); if (b) b.innerHTML = tabLabel('retests', 'Retests'); }
+  function updateBadge() { [['retests', 'Retests'], ['missed', 'Missed tests']].forEach(function (x) { var b = document.querySelector('.tab[data-tab="' + x[0] + '"]'); if (b) b.innerHTML = tabLabel(x[0], x[1]); }); }
   function boot() {
     drawTop();
     if (!L.enabled) { view.innerHTML = '<div class="panel"><h2>No ledger connected</h2><p>Set <code>backend</code> in <code>js/config.js</code> to the Apps Script web-app URL.</p></div>'; return; }
@@ -309,7 +312,7 @@
     setTimeout(function () {
       idle(function () {
         if (!still()) return;
-        var steps = [function () { return HW.DashTests && HW.DashTests.prefetch(); }, function () { return HW.DashRetests && HW.DashRetests.load(); }, function () { return HW.DashReports && HW.DashReports.load && HW.DashReports.load(); }];
+        var steps = [function () { return HW.DashTests && HW.DashTests.prefetch(); }, function () { return HW.DashRetests && HW.DashRetests.load(); }, function () { return HW.DashMissed && HW.DashMissed.load().then(function () { if (st.tab !== 'missed') updateBadge(); }); }, function () { return HW.DashReports && HW.DashReports.load && HW.DashReports.load(); }];
         (function next() { var f = steps.shift(); if (!f || !still()) return; Promise.resolve().then(f).then(next, next); })();
       });
     }, 600);
@@ -427,10 +430,10 @@
       view.appendChild(tabs()); view.appendChild(el('div', 'tab-body', '<div class="loading">Loading the question bank…</div>')); return;
     }
     // how many retest requests are waiting (the tab's badge): asked once per class, then kept fresh by the tab itself
-    if (bankIn && HW.DashRetests && st.klass && st.rtAsked !== st.klass) { st.rtAsked = st.klass; HW.Dash.retestCount = 0; HW.DashRetests.load().then(function () { if (st.tab !== 'retests') updateBadge(); }, function () {}); }
+    if (bankIn && HW.DashRetests && st.klass && st.rtAsked !== st.klass) { st.rtAsked = st.klass; HW.Dash.retestCount = 0; HW.Dash.missedCount = 0; HW.DashRetests.load().then(function () { if (st.tab !== 'retests') updateBadge(); }, function () {}); }
     view.appendChild(tabs());
     var body = el('div', 'tab-body'); view.appendChild(body);
-    ({ live: renderLive, exits: function (b) { HW.DashTests.render(b, 'exit'); }, tests: function (b) { HW.DashTests.render(b, 'test'); }, retests: function (b) { HW.DashRetests.render(b); }, calendar: function (b) { HW.DashCal.render(b); }, progress: renderProgress, outcomes: renderOutcomes, questions: renderQuestions, student: renderStudent, powerschool: function (b) { HW.DashReports.render(b); }, settings: renderSettings }[st.tab] || renderLive)(body);
+    ({ live: renderLive, exits: function (b) { HW.DashTests.render(b, 'exit'); }, tests: function (b) { HW.DashTests.render(b, 'test'); }, retests: function (b) { HW.DashRetests.render(b); }, missed: function (b) { HW.DashMissed.render(b); }, calendar: function (b) { HW.DashCal.render(b); }, progress: renderProgress, outcomes: renderOutcomes, questions: renderQuestions, student: renderStudent, powerschool: function (b) { HW.DashReports.render(b); }, settings: renderSettings }[st.tab] || renderLive)(body);
     HW.texIn && HW.texIn(body);
   }
 

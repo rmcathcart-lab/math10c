@@ -183,6 +183,9 @@ function doGet(e) {
     if (a === 'retestopen') return json_(retestOpen_(p['class'], p.op, p.unit, p.all === '1'), cb);
     if (a === 'launchretests') return json_(launchRetests_(p['class'], p.items), cb);
     if (a === 'launchretest') return json_(launchRetest_(p.id, p.test), cb);
+    if (a === 'missed') return json_(missed_(p['class']), cb);
+    if (a === 'launchfor') return json_(launchFor_(p['class'], p.items), cb);
+    if (a === 'missedskip') return json_(missedSkip_(p['class'], p.op, p.session, p.name), cb);
     if (a === 'sessions') return json_(sessions_(p['class']), cb);
     if (a === 'tresults') return json_(tresults_(p.session), cb);
     if (a === 'setmarks') return json_(setMarks_(p.session, p.data), cb);
@@ -920,7 +923,7 @@ function sessions_(klass) {
   var k = norm_(klass), counts = {};
   rows_('TestResults').forEach(function (r) { if (norm_(r[2]) === k) counts[r[1]] = (counts[r[1]] || 0) + 1; });
   return { ok: true, sessions: rows_('TestSessions').filter(function (r) { return norm_(r[2]) === k; }).map(function (r) {
-    return { id: r[0], test: r[1], title: r[3], kind: r[4], launched: ms_(r[5]), closed: ms_(r[6]), released: ms_(r[7]), results: counts[r[0]] || 0, student: String(r[9] || '') }; }).reverse() };
+    return { id: r[0], test: r[1], title: r[3], kind: r[4], launched: ms_(r[5]), closed: ms_(r[6]), released: ms_(r[7]), results: counts[r[0]] || 0, student: String(r[9] || ''), makeup: !!(r[9] && String(r[8]).indexOf('"makeup":1') >= 0) }; }).reverse() };
 }
 function tresults_(sid) {
   var s = null; rows_('TestSessions').forEach(function (r) { if (r[0] === sid) s = { id: r[0], test: r[1], 'class': r[2], title: r[3], kind: r[4], launched: ms_(r[5]), closed: ms_(r[6]), released: ms_(r[7]), def: parseDef_(r[8]), student: String(r[9] || '') }; });
@@ -1099,4 +1102,79 @@ function launchRetests_(klass, items) {
 function retestsDone_(sid) {
   var sh = sheet_('Retests');
   retestRows_().forEach(function (x) { if (x.session === sid && x.status === 'open') sh.getRange(x.row, 6, 1, 3).setValues([['done', sid, new Date()]]); });
+}
+
+/* ============================================================
+ * MISSED TESTS (Ryan, 2026-12-16)
+ * The Teacher Ledger's Missed tests tab lists, for each test opened for a whole class, the students who didn't write it
+ * (no result, or the test closed on them with nothing answered), until they write a makeup for it, a retest of that
+ * unit, or the same test again (the ledger works that out from this reply; see teacher/missed.js). The
+ * teacher opens a test for just those students (any saved version of that unit's test: the short one at lunch), one
+ * or several at once; it runs alongside anything live for the class, like a retest. A student can be excused from a
+ * test, which takes them off its list.
+ *   missed       → the class's test sessions (not exit slips), who wrote each, the roster, excused, what's live
+ *   launchfor    items = [{ name, test, for: the class sitting it makes up for }]: opens a test for each student, under one lock
+ *   missedskip   op = add | remove, session, name: excuse a student from a test (or undo it)
+ * Script property MISSEDSKIP: { classCode: ['session|student', …] }
+ * ============================================================ */
+function missedSkips_() { var o = list_('MISSEDSKIP'); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; }
+function missed_(klass) {
+  var c = classOf_(klass); if (!c) return { ok: false, error: 'unknown class' };
+  var k = c.code, sess = {}, list = [];
+  rows_('TestSessions').forEach(function (r) {
+    if (norm_(r[2]) !== k || r[4] === 'exit') return;
+    var s = { id: String(r[0]), test: String(r[1]), title: String(r[3]), launched: ms_(r[5]), closed: ms_(r[6]), def: parseDef_(r[8]), student: String(r[9] || '') };
+    sess[s.id] = s; list.push(s);
+  });
+  var wrote = [];
+  rows_('TestResults').forEach(function (r) {
+    if (!sess[r[1]]) return;
+    var n = -1; // answered questions: counted only for a test that closed on the student ('ended'); -1 = not counted
+    if (String(r[4]) === 'ended') { n = 0; try { var a = JSON.parse(r[10] || '{}'); Object.keys(a).forEach(function (q) { if (a[q] && (a[q].t || a[q].r)) n++; }); } catch (e) { n = 0; } }
+    wrote.push({ session: String(r[1]), name: String(r[3]), status: String(r[4]), n: n });
+  });
+  var roster = rosterRows_(k).map(function (x) { return { name: String(x.v[1]), first: ms_(x.v[4]), last: ms_(x.v[5]) }; });
+  return { ok: true, sessions: list, wrote: wrote, roster: roster, skip: missedSkips_()[k] || [], live: testLive_(), now: Date.now() };
+}
+function launchFor_(klass, items) {
+  var c = classOf_(klass); if (!c) return { ok: false, error: 'unknown class' };
+  try { items = JSON.parse(items || '[]'); } catch (e) { items = []; }
+  if (!Array.isArray(items) || !items.length) return { ok: false, error: 'nothing to open' };
+  var tests = {}; rows_('Tests').forEach(function (r) { tests[r[0]] = r[4]; });
+  var names = {}; rosterRows_(c.code).forEach(function (x) { names[norm_(x.v[1])] = String(x.v[1]); });
+  var defs = {}, lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    var all = list_('TESTLIVE') || {}, now = Date.now(), blk = blockFor_(c.code), ns = noSchool_(), end;
+    var sess = [], done = [], failed = [];
+    items.slice(0, 200).forEach(function (it, i) {
+      var name = names[norm_(it && it.name)], tid = String(it && it.test || '');
+      if (!name) return failed.push({ name: it && it.name, error: 'not on the class list' });
+      if (!(tid in defs)) defs[tid] = tests[tid] ? JSON.stringify(parseDef_(tests[tid])) : null;
+      if (!defs[tid] || defs[tid] === 'null') return failed.push({ name: name, error: 'unknown test' });
+      // marked, so the ledger calls it a makeup (not a retest) and knows which class sitting it makes up for
+      var def = JSON.parse(defs[tid]); def.makeup = 1; def.makeupFor = clean_(it.for, 40);
+      var lk = liveKey_(c.code, name); if (all[lk] && all[lk].id) return failed.push({ name: name, error: 'live' });
+      var sid = 'S' + (now + i).toString(36);
+      sess.push([sid, tid, c.code, def.title, def.kind, new Date(now), '', '', JSON.stringify(def), name]);
+      cput_('tsdef:' + sid, def);
+      all[lk] = { id: sid, test: tid, title: def.title, kind: def.kind, launched: now, ending: false, extra: {}, unlock: {}, submit: {}, who: name, makeup: 1, makeupFor: def.makeupFor };
+      if ((def.timing || 'period') === 'period') { if (end === undefined) end = periodEnd_(blk, ns, now); all[lk].endsAt = end; }
+      done.push(name);
+    });
+    if (sess.length) { var sh = sheet_('TestSessions'); sh.getRange(sh.getLastRow() + 1, 1, sess.length, sess[0].length).setValues(sess); saveProp_('TESTLIVE', all); }
+    return { ok: true, done: done, failed: failed };
+  } finally { lock.releaseLock(); }
+}
+function missedSkip_(klass, op, sid, name) {
+  var c = classOf_(klass); if (!c) return { ok: false, error: 'unknown class' };
+  if (op !== 'add' && op !== 'remove') return { ok: false, error: 'bad op' };
+  sid = clean_(sid, 40); var st = findStudent_(c.code, name); if (!sid || !st) return { ok: false, error: 'unknown student' };
+  var lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    var o = missedSkips_(), key = sid + '|' + norm_(st.v[1]), cur = (o[c.code] || []).filter(function (x) { return x !== key; });
+    if (op === 'add') cur.push(key);
+    if (cur.length) o[c.code] = cur.slice(-2000); else delete o[c.code];
+    save_('MISSEDSKIP', o);
+    return { ok: true, skip: o[c.code] || [] };
+  } finally { lock.releaseLock(); }
 }

@@ -42,7 +42,10 @@
   function liveKey(who) { return who ? norm(cls()) + '|' + norm(who) : cls(); }
   function liveHere() { return TS.liveAll[liveKey(TS.who)] || null; }
   function liveRetests() { var pre = norm(cls()) + '|', out = []; Object.keys(TS.liveAll || {}).forEach(function (k) { var l = TS.liveAll[k]; if (k.indexOf(pre) === 0 && l && l.id) out.push(l); }); return out; }
-  /* open the live monitor for one student's retest (from the Retests tab) */
+  /* a one-student sitting is a retest, or a makeup for a test the student missed (opened from the Missed tests tab) */
+  function isMakeup(x, def) { return !!((x && x.makeup) || (def && def.makeup)); }
+  function oneChip(x, def) { return isMakeup(x, def) ? '<span class="tt-kind tt-makeup">Makeup</span>' : '<span class="tt-kind tt-retest">Retest</span>'; }
+  /* open the live monitor for one student's retest (from the Retests tab) or makeup (from the Missed tests tab) */
   TS.watch = function (who) { TS.klass = cls(); TS.who = who; TS.view = 'home'; TS.live = null; TS.res = null; TS.tests = null; goTab('test'); };
   /* a session's results (a tresults reply) marked the same way the Results view marks them: each row gets final (marks),
      sum (exit slip: highest level right per outcome) and, for a test, g (indicator per outcome and the unit grade) */
@@ -69,7 +72,7 @@
     var lv = liveHere();
     if (lv && (lv.kind === 'exit' ? 'exit' : 'test') === TS.kind) return renderLive(body);
     liveRetests().forEach(function (r) { // a student's retest running alongside: open its monitor
-      var ban = el('div', 'tt-live-banner tt-live-test', '<span class="tag live-tag">LIVE</span> <span class="tt-kind tt-retest">Retest</span> <b>' + esc(r.who || '') + '</b> is writing <b>' + esc(r.title) + '</b>.');
+      var ban = el('div', 'tt-live-banner tt-live-test', '<span class="tag live-tag">LIVE</span> ' + oneChip(r) + ' <b>' + esc(r.who || '') + '</b> is writing <b>' + esc(r.title) + '</b>.');
       ban.appendChild(button('btn-small', 'Watch', function () { TS.watch(r.who); })); body.appendChild(ban);
     });
     if (lv) { // the other kind is live: say so at the top
@@ -202,7 +205,7 @@
       var t = el('table', 'tbl'); t.innerHTML = '<thead><tr><th>Launched</th><th>Title</th><th>Written</th><th>Results</th><th></th></tr></thead>';
       var tb = el('tbody'), showN = TS.pastAll ? past.length : 8;
       past.slice(0, showN).forEach(function (s) {
-        var tr = el('tr'); tr.innerHTML = '<td class="nowrap">' + new Date(s.launched).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + '</td><td>' + (s.student ? '<span class="tt-kind tt-retest">Retest</span> <b>' + esc(s.student) + '</b> · ' : '') + esc(s.title) + '</td><td>' + s.results + '</td><td>' + (s.released ? '<span class="tag good">Released</span>' : '<span class="tag">Not released</span>') + '</td><td class="c-act"></td>';
+        var tr = el('tr'); tr.innerHTML = '<td class="nowrap">' + new Date(s.launched).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + '</td><td>' + (s.student ? oneChip(s) + ' <b>' + esc(s.student) + '</b> · ' : '') + esc(s.title) + '</td><td>' + s.results + '</td><td>' + (s.released ? '<span class="tag good">Released</span>' : '<span class="tag">Not released</span>') + '</td><td class="c-act"></td>';
         tr.lastChild.appendChild(button('btn-small', 'Results', function () { openResults(s.id); }));
         tb.appendChild(tr);
       });
@@ -385,7 +388,7 @@
     if (!live.endsAt && d.live && d.live.endsAt) live.endsAt = d.live.endsAt;
     var timed = TC.timing(def) === 'minutes' ? !!def.minutes : TC.timing(def) === 'period' ? !!live.endsAt : false;
     var head = el('div', 'tt-live-head tt-live-' + (def.kind === 'exit' ? 'exit' : 'test'));
-    head.innerHTML = '<div>' + (TS.who ? '<button class="btn btn-ghost btn-small tt-back-rt" type="button">← Retests</button> <span class="tt-kind tt-retest">Retest</span> <b>' + esc(TS.who) + '</b> · ' : '') + kindChip(def.kind) + ' <b class="tt-live-title">' + esc(def.title) + '</b> <span class="tag live-tag">LIVE</span><div class="small muted">Launched ' + ago(live.launched) + ' · ' + (function () { var q = TC.pages(def).length; return q + ' question' + (q === 1 ? '' : 's') + (q !== items.length ? ' (' + items.length + ' parts)' : ''); })() + ' · ' + TC.timingText(def, live) + (timed && (live.extra || {})['*'] ? ' + ' + live.extra['*'] + ' min for everyone' : '') + ' · ' + (def.calc ? 'calculator' : 'no calculator') + (live.ending ? ' · <b class="tt-ending">Ending: tests submit at their next check-in (≈10 s)</b>' : '') + '</div></div>';
+    head.innerHTML = '<div>' + (TS.who ? '<button class="btn btn-ghost btn-small tt-back-rt" type="button">← ' + (isMakeup(live, def) ? 'Missed tests' : 'Retests') + '</button> ' + oneChip(live, def) + ' <b>' + esc(TS.who) + '</b> · ' : '') + kindChip(def.kind) + ' <b class="tt-live-title">' + esc(def.title) + '</b> <span class="tag live-tag">LIVE</span><div class="small muted">Launched ' + ago(live.launched) + ' · ' + (function () { var q = TC.pages(def).length; return q + ' question' + (q === 1 ? '' : 's') + (q !== items.length ? ' (' + items.length + ' parts)' : ''); })() + ' · ' + TC.timingText(def, live) + (timed && (live.extra || {})['*'] ? ' + ' + live.extra['*'] + ' min for everyone' : '') + ' · ' + (def.calc ? 'calculator' : 'no calculator') + (live.ending ? ' · <b class="tt-ending">Ending: tests submit at their next check-in (≈10 s)</b>' : '') + '</div></div>';
     var acts = el('div', 'tt-acts');
     if (timed && !TS.who) acts.appendChild(button('btn-small', '+5 min for everyone', function () { ctl('time', '', 5); }));
     if (!TS.who) {
@@ -398,7 +401,7 @@
       closeLive(who, def.kind === 'exit' && !who, true);
     }));
     head.appendChild(acts); body.appendChild(head);
-    var bk = head.querySelector('.tt-back-rt'); if (bk) bk.addEventListener('click', function () { TS.who = ''; TS.live = null; st.tab = 'retests'; try { localStorage.setItem('hw:ttab', 'retests'); } catch (e) {} D.render(); });
+    var bk = head.querySelector('.tt-back-rt'); if (bk) bk.addEventListener('click', function () { var to = isMakeup(live, def) ? 'missed' : 'retests'; TS.who = ''; TS.live = null; st.tab = to; try { localStorage.setItem('hw:ttab', to); } catch (e) {} D.render(); });
     body.appendChild(el('div', 'live-chips tt-chips', '<span class="lchip"><b>' + counts.none + '</b> not started</span><span class="lchip work"><b>' + (counts.writing + counts.quiet) + '</b> writing</span><span class="lchip away"><b>' + counts.left + '</b> locked (left the test)</span>' + (counts.unl ? '<span class="lchip unl"><b>' + counts.unl + '</b> unlocked, waiting for Continue</span>' : '') + '<span class="lchip"><b>' + counts.done + '</b> finished</span>' +
       '<label class="tt-inline small"><input type="checkbox" class="tt-showmarks"' + (TS.showMarks ? ' checked' : '') + '> Show right/wrong as they write</label>'));
     body.querySelector('.tt-showmarks').addEventListener('change', function (e) { TS.showMarks = e.target.checked; rerender(); });
@@ -598,7 +601,7 @@
   function renderResults(body) {
     var R = TS.res, s = R.session, items = R.items, def = s.def;
     var head = el('div', 'tt-top');
-    head.appendChild(el('div', '', '<button class="btn btn-ghost btn-small tt-back">← All ' + (s.kind === 'exit' ? 'exit slips' : 'tests') + '</button><h2 class="tt-h">' + kindChip(s.kind) + ' ' + esc(s.title) + '</h2><div class="small muted">Launched ' + new Date(s.launched).toLocaleString() + (s.closed ? ' · closed ' + new Date(s.closed).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '') + ' · ' + (s.released ? '<b>Released to students</b>' : 'Not released yet') + '</div>'));
+    head.appendChild(el('div', '', '<button class="btn btn-ghost btn-small tt-back">← All ' + (s.kind === 'exit' ? 'exit slips' : 'tests') + '</button><h2 class="tt-h">' + (s.student ? oneChip(s, def) + ' ' + esc(s.student) + ' · ' : '') + kindChip(s.kind) + ' ' + esc(s.title) + '</h2><div class="small muted">Launched ' + new Date(s.launched).toLocaleString() + (s.closed ? ' · closed ' + new Date(s.closed).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '') + ' · ' + (s.released ? '<b>Released to students</b>' : 'Not released yet') + '</div>'));
     head.querySelector('.tt-back').addEventListener('click', function () { TS.view = 'home'; TS.res = null; load(true).then(rerender); });
     var acts = el('div', 'tt-acts');
     var dirty = R.rows.some(function (r) { return r.dirty; });
